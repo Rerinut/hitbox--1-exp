@@ -1,0 +1,83 @@
+local Players = game:GetService("Players")
+local lp = Players.LocalPlayer
+local char = lp.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+if not hrp then
+	warn("[Сканер] Персонаж не найден")
+	return
+end
+
+local params = OverlapParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+params.FilterDescendantsInstances = {char}
+
+local parts = workspace:GetPartBoundsInRadius(hrp.Position, 14, params)
+local seen = {}
+local out = {
+	string.format("=== СКАН (позиция: %.1f, %.1f, %.1f) ===", hrp.Position.X, hrp.Position.Y, hrp.Position.Z)
+}
+
+local function getInfo(inst)
+	local info = {}
+	for _, ch in ipairs(inst:GetChildren()) do
+		if ch:IsA("ValueBase") then
+			table.insert(info, ch.Name .. "=" .. tostring(ch.Value))
+		elseif ch:IsA("Humanoid") then
+			table.insert(info, "HumHP=" .. tostring(ch.Health))
+		elseif ch:IsA("ParticleEmitter") or ch:IsA("Fire") or ch:IsA("Smoke") then
+			table.insert(info, ch.ClassName .. "(" .. ch.Name .. ",on=" .. tostring(ch.Enabled) .. ")")
+		elseif ch:IsA("ProximityPrompt") or ch:IsA("ClickDetector") then
+			table.insert(info, ch.ClassName .. "(" .. ch.Name .. ")")
+		end
+	end
+	for k, v in pairs(inst:GetAttributes()) do
+		table.insert(info, "@" .. k .. "=" .. tostring(v))
+	end
+	return info
+end
+
+for _, part in ipairs(parts) do
+	local s = part.Size
+	-- Пропускаем огромные стены и пол
+	if s.X < 35 and s.Y < 35 and s.Z < 35 then
+		local path = part:GetFullName()
+		if not seen[path] then
+			seen[path] = true
+			local extras = getInfo(part)
+
+			-- Проверяем родителя и деда (часто ХП трубы лежит на модели выше)
+			local cur = part.Parent
+			for lvl = 1, 2 do
+				if not cur or cur == workspace then break end
+				for _, item in ipairs(getInfo(cur)) do
+					table.insert(extras, ("P%d.%s"):format(lvl, item))
+				end
+				cur = cur.Parent
+			end
+
+			local line = string.format(
+				"%s | dist=%.1f | size=(%.1f,%.1f,%.1f) | transp=%.2f",
+				path,
+				(part.Position - hrp.Position).Magnitude,
+				s.X, s.Y, s.Z,
+				part.Transparency
+			)
+			if #extras > 0 then
+				line = line .. " | " .. table.concat(extras, ", ")
+			end
+			table.insert(out, line)
+		end
+	end
+end
+
+local result = table.concat(out, "\n")
+print(result)
+
+local copyFn = setclipboard or toclipboard
+if copyFn then
+	pcall(copyFn, result)
+	print(">>> [Сканер] Результат скопирован в буфер обмена!")
+else
+	print(">>> [Сканер] Буфер недоступен — скопируй текст выше из консоли F9.")
+end
