@@ -1,4 +1,4 @@
--- Standalone LocalScript: Naramato Manager v2.1
+-- Standalone LocalScript: Naramato Manager v2.2
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -46,7 +46,7 @@ local PIPE_POSITIONS = {
 local GENERATOR_POS   = Vector3.new(-1714.53, 133.61, 3343.56)
 local COMMUNIC_POS    = Vector3.new(-2708.10, 231.62, 3462.68)
 local OUTER_HATCH_POS = Vector3.new(-4199.15, 83.73, 3998.44)
-local INNER_HATCH_POS = nil
+local INNER_HATCH_POS = Vector3.new(-2181.30, 83.90, 5054.00)
 
 local THEME = {
 	bg = Color3.fromRGB(20, 22, 28),
@@ -547,10 +547,6 @@ makeButton(hatchGrid, {
 	pos = UDim2.new(0.5, 4, 0, 0),
 	text = "🚪 Люк внутренний",
 }, function()
-	if not INNER_HATCH_POS then
-		setStatus("Сначала вычисли коорд. вн. люка!", THEME.statusWarn)
-		return
-	end
 	isRunning = false
 	setNoClip(false)
 	setStatus("Серия ТП к внутреннему люку...", THEME.btnSpecial)
@@ -566,33 +562,9 @@ makeButton(hatchGrid, {
 	end)
 end)
 
--- 6. Вычисление координат внутреннего люка
-makeButton(mainFrame, {
-	order = 6,
-	size = UDim2.new(1, 0, 0, 30),
-	bg = THEME.btnAction,
-	text = "📍 Вычислить коорд. вн. люка",
-}, function()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		setStatus("Нет HumanoidRootPart", THEME.statusWarn)
-		return
-	end
-
-	local pos = hrp.Position
-	INNER_HATCH_POS = pos
-	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z)
-	print("[Naramato Manager] INNER_HATCH_POS = " .. formatted)
-	if setclipboard then
-		pcall(setclipboard, formatted)
-	end
-	setStatus(string.format("Вн. люк: %.1f, %.1f, %.1f", pos.X, pos.Y, pos.Z), THEME.statusOk)
-end)
-
--- 7-8. Список труб
+-- 6-7. Список труб
 local pipesListFrame = Instance.new("ScrollingFrame")
-pipesListFrame.LayoutOrder = 8
+pipesListFrame.LayoutOrder = 7
 pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
 pipesListFrame.BackgroundColor3 = THEME.card
 pipesListFrame.BorderSizePixel = 0
@@ -618,7 +590,7 @@ pipeListPad.Parent = pipesListFrame
 
 local btnSelect
 btnSelect = makeButton(mainFrame, {
-	order = 7,
+	order = 6,
 	bg = THEME.btnAction,
 	font = Enum.Font.GothamMedium,
 	text = "📋 Выбрать трубу (меню) ▼",
