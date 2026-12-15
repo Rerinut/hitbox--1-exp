@@ -1,4 +1,4 @@
--- Standalone LocalScript: Naramato Manager v2.2
+-- Standalone LocalScript: Naramato Manager v2.3
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -11,6 +11,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 --------------------------------------------------------------------
 local CONFIG = {
 	TELEPORT_HEIGHT_OFFSET = 0.5,
+	HATCH_HEIGHT_OFFSET = 1.5,         -- запас по высоте у люков, чтобы не проваливаться в пол
 	TP_LOOP_INTERVAL = 0.04,
 	STABILIZE_TIME = 0.8,
 	MAX_VALID_DIST = 4.5,
@@ -22,12 +23,12 @@ local CONFIG = {
 	TOOL_NAME = nil,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
 	SPECIAL_HOLD_TIME = 5.0,
-	OUTER_HATCH_BURST_COUNT = 25,
-	OUTER_HATCH_BURST_INTERVAL = 0.05,
-	OUTER_HATCH_JIGGLE = 0.2,
-	INNER_HATCH_BURST_COUNT = 25,
-	INNER_HATCH_BURST_INTERVAL = 0.05,
-	INNER_HATCH_JIGGLE = 0.2,
+	OUTER_HATCH_BURST_COUNT = 12,      -- количество ТП в серии (внешний люк)
+	OUTER_HATCH_BURST_INTERVAL = 0.20, -- пауза между ТП в сек (чем больше, тем медленнее)
+	OUTER_HATCH_JIGGLE = 0,
+	INNER_HATCH_BURST_COUNT = 12,      -- количество ТП в серии (внутренний люк)
+	INNER_HATCH_BURST_INTERVAL = 0.20, -- пауза между ТП в сек (чем больше, тем медленнее)
+	INNER_HATCH_JIGGLE = 0,
 }
 
 local PIPE_POSITIONS = {
@@ -186,21 +187,28 @@ local function burstTeleport(targetPos, updateStatus, count, interval, jiggle, l
 		player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
 	end)
 
-	local baseDest = targetPos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0)
-	setNoClip(true)
-
+	local baseDest = targetPos + Vector3.new(0, CONFIG.HATCH_HEIGHT_OFFSET, 0)
 	local completed = true
+
 	for i = 1, count do
 		if actionToken ~= myToken or not hrp.Parent or hum.Health <= 0 then
 			completed = false
 			break
 		end
 
-		local angle = i * 1.35
-		local offset = Vector3.new(math.cos(angle) * jiggle, 0, math.sin(angle) * jiggle)
+		local offset = Vector3.zero
+		if jiggle and jiggle > 0 then
+			local angle = i * 1.35
+			offset = Vector3.new(math.cos(angle) * jiggle, 0, math.sin(angle) * jiggle)
+		end
+
 		hrp.CFrame = CFrame.new(baseDest + offset)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
+
+		if hum:GetState() == Enum.HumanoidStateType.Freefall then
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
 
 		if updateStatus then
 			updateStatus(string.format("%s (%d/%d)...", labelPrefix, i, count), THEME.statusWarn)
@@ -208,9 +216,6 @@ local function burstTeleport(targetPos, updateStatus, count, interval, jiggle, l
 		task.wait(interval)
 	end
 
-	if actionToken == myToken then
-		setNoClip(false)
-	end
 	return completed
 end
 
