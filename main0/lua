@@ -1,4 +1,4 @@
--- Standalone LocalScript: Naramato Manager v2.3
+-- Standalone LocalScript: Naramato Manager v2.4 (Respawn-Catch Hatch TP)
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -11,7 +11,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 --------------------------------------------------------------------
 local CONFIG = {
 	TELEPORT_HEIGHT_OFFSET = 0.5,
-	HATCH_HEIGHT_OFFSET = 1.5,         -- запас по высоте у люков, чтобы не проваливаться в пол
+	HATCH_HEIGHT_OFFSET = 1.5,
 	TP_LOOP_INTERVAL = 0.04,
 	STABILIZE_TIME = 0.8,
 	MAX_VALID_DIST = 4.5,
@@ -23,12 +23,15 @@ local CONFIG = {
 	TOOL_NAME = nil,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
 	SPECIAL_HOLD_TIME = 5.0,
-	OUTER_HATCH_BURST_COUNT = 12,      -- количество ТП в серии (внешний люк)
-	OUTER_HATCH_BURST_INTERVAL = 0.20, -- пауза между ТП в сек (чем больше, тем медленнее)
+	OUTER_HATCH_BURST_COUNT = 12,
+	OUTER_HATCH_BURST_INTERVAL = 0.20,
 	OUTER_HATCH_JIGGLE = 0,
-	INNER_HATCH_BURST_COUNT = 12,      -- количество ТП в серии (внутренний люк)
-	INNER_HATCH_BURST_INTERVAL = 0.20, -- пауза между ТП в сек (чем больше, тем медленнее)
+	INNER_HATCH_BURST_COUNT = 12,
+	INNER_HATCH_BURST_INTERVAL = 0.20,
 	INNER_HATCH_JIGGLE = 0,
+	HATCH_RESPAWN_WATCH_TIME = 3.0,    -- страховка после ТП: ловим респавн, если взорвался чуть позже
+	HATCH_MAX_RESPAWN_CATCH = 2,       -- макс. количество перехватов респавна за нажатие
+	RESPAWN_TP_DELAY = 0.15,           -- пауза после респавна перед переносом на точку
 }
 
 local PIPE_POSITIONS = {
@@ -123,6 +126,32 @@ local function waitForRespawn()
 	end
 end
 
+local function waitForRespawnToken(myToken, updateStatus, labelPrefix)
+	local waited = false
+	while actionToken == myToken do
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hrp and hrp.Parent and hum and hum.Health > 0 then
+			if waited and CONFIG.RESPAWN_TP_DELAY > 0 then
+				task.wait(CONFIG.RESPAWN_TP_DELAY)
+				char = player.Character
+				hrp = char and char:FindFirstChild("HumanoidRootPart")
+				hum = char and char:FindFirstChildOfClass("Humanoid")
+			end
+			if hrp and hrp.Parent and hum and hum.Health > 0 then
+				return char, hrp, hum
+			end
+		end
+		waited = true
+		if updateStatus then
+			updateStatus(labelPrefix .. ": ждем респавн...", THEME.statusWarn)
+		end
+		task.wait(0.05)
+	end
+	return nil, nil, nil
+end
+
 local function equipTool()
 	local char = player.Character
 	if not char then return nil end
@@ -180,43 +209,81 @@ local function burstTeleport(targetPos, updateStatus, count, interval, jiggle, l
 	actionToken += 1
 	local myToken = actionToken
 
-	local _, hrp, hum = getCharParts()
-	if not hrp or not hum or hum.Health <= 0 then return false end
-
-	pcall(function()
-		player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
-	end)
-
 	local baseDest = targetPos + Vector3.new(0, CONFIG.HATCH_HEIGHT_OFFSET, 0)
-	local completed = true
+	local respawnCatches = 0
 
-	for i = 1, count do
-		if actionToken ~= myToken or not hrp.Parent or hum.Health <= 0 then
-			completed = false
-			break
+	local function runBurst(hrp, hum)
+		for i = 1, count do
+			if actionToken ~= myToken then return "cancelled" end
+			if not hrp.Parent or hum.Health <= 0 then return "died" end
+
+			local offset = Vector3.zero
+			if jiggle and jiggle > 0 then
+				local angle = i * 1.35
+				offset = Vector3.new(math.cos(angle) * jiggle, 0, math.sin(angle) * jiggle)
+			end
+
+			hrp.CFrame = CFrame.new(baseDest + offset)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if hum:GetState() == Enum.HumanoidStateType.Freefall then
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end
+
+			if updateStatus then
+				updateStatus(string.format("%s (%d/%d)...", labelPrefix, i, count), THEME.statusWarn)
+			end
+			task.wait(interval)
 		end
-
-		local offset = Vector3.zero
-		if jiggle and jiggle > 0 then
-			local angle = i * 1.35
-			offset = Vector3.new(math.cos(angle) * jiggle, 0, math.sin(angle) * jiggle)
-		end
-
-		hrp.CFrame = CFrame.new(baseDest + offset)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.AssemblyAngularVelocity = Vector3.zero
-
-		if hum:GetState() == Enum.HumanoidStateType.Freefall then
-			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-		end
-
-		if updateStatus then
-			updateStatus(string.format("%s (%d/%d)...", labelPrefix, i, count), THEME.statusWarn)
-		end
-		task.wait(interval)
+		return "done"
 	end
 
-	return completed
+	while actionToken == myToken do
+		local _, hrp, hum = waitForRespawnToken(myToken, updateStatus, labelPrefix)
+		if not hrp or not hum then return false end
+
+		pcall(function()
+			player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
+		end)
+
+		local result = runBurst(hrp, hum)
+		if result == "cancelled" then
+			return false
+		elseif result == "died" then
+			respawnCatches += 1
+			if respawnCatches > CONFIG.HATCH_MAX_RESPAWN_CATCH then
+				return false
+			end
+			continue
+		end
+
+		-- Страховка: если взрыв убьет чуть позже, перехватываем респавн и ставим на точку
+		local watchStart = tick()
+		local diedAfter = false
+		while actionToken == myToken and (tick() - watchStart) < CONFIG.HATCH_RESPAWN_WATCH_TIME do
+			if not hrp.Parent or hum.Health <= 0 then
+				diedAfter = true
+				break
+			end
+			if updateStatus then
+				local left = CONFIG.HATCH_RESPAWN_WATCH_TIME - (tick() - watchStart)
+				updateStatus(string.format("%s: страховка (%.1fс)", labelPrefix, left), THEME.statusOk)
+			end
+			task.wait(0.1)
+		end
+
+		if actionToken ~= myToken then return false end
+
+		if diedAfter and respawnCatches < CONFIG.HATCH_MAX_RESPAWN_CATCH then
+			respawnCatches += 1
+			continue
+		end
+
+		return true
+	end
+
+	return false
 end
 
 local function teleportUntilVerifiedDamage(pipe, updateStatus)
