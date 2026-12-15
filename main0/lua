@@ -79,3 +79,495 @@ local function setNoClip(state)
 			for _, part in ipairs(char:GetDescendants()) do
 				if part:IsA("BasePart") then
 					if part.CanCollide then
+						noclipChanged[part] = true
+						part.CanCollide = false
+					end
+					part.CanTouch = true
+				end
+			end
+		end)
+	else
+		for part in pairs(noclipChanged) do
+			if part.Parent then
+				part.CanCollide = true
+			end
+		end
+		table.clear(noclipChanged)
+	end
+end
+
+local function getCharParts()
+	local char = player.Character or player.CharacterAdded:Wait()
+	local hrp = char:WaitForChild("HumanoidRootPart", 10)
+	local hum = char:WaitForChild("Humanoid", 10)
+	return char, hrp, hum
+end
+
+local function waitForRespawn()
+	while isRunning do
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hum and hrp and hum.Health > 0 then
+			task.wait(1.2)
+			return
+		end
+		task.wait(0.25)
+	end
+end
+
+local function equipTool()
+	local char = player.Character
+	if not char then return nil end
+	local tool = char:FindFirstChildOfClass("Tool")
+	if tool then return tool end
+
+	local backpack = player:FindFirstChild("Backpack")
+	if not backpack then return nil end
+
+	tool = CONFIG.TOOL_NAME and backpack:FindFirstChild(CONFIG.TOOL_NAME) or backpack:FindFirstChildOfClass("Tool")
+	if tool then
+		tool.Parent = char
+	end
+	return tool
+end
+
+local function quickTeleport(targetPos, updateStatus)
+	actionToken += 1
+	local myToken = actionToken
+
+	local _, hrp, hum = getCharParts()
+	if not hrp or not hum or hum.Health <= 0 then return false end
+
+	pcall(function()
+		player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
+	end)
+
+	local dest = CFrame.new(targetPos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0))
+	local startTime = tick()
+
+	while tick() - startTime < CONFIG.SPECIAL_HOLD_TIME do
+		if actionToken ~= myToken or not hrp.Parent or hum.Health <= 0 then
+			return false
+		end
+
+		hrp.CFrame = dest
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+
+		if hum.FloorMaterial ~= Enum.Material.Air then
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end
+
+		if updateStatus then
+			local left = CONFIG.SPECIAL_HOLD_TIME - (tick() - startTime)
+			updateStatus(string.format("Удержание позиции (%.1fс)...", left), THEME.statusWarn)
+		end
+		task.wait(0.1)
+	end
+
+	return true
+end
+
+local function teleportUntilVerifiedDamage(pipe, updateStatus)
+	pcall(function()
+		player:RequestStreamAroundAsync(pipe.pos, CONFIG.STREAM_TIMEOUT)
+	end)
+
+	local basePos = pipe.pos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0)
+
+	while isRunning do
+		local _, hrp, hum = getCharParts()
+		if not hrp or not hum then
+			task.wait(0.2)
+			continue
+		end
+
+		if hum.Health <= 0 then
+			updateStatus("Смерть! Ждем респавн для " .. pipe.name, THEME.statusWarn)
+			waitForRespawn()
+			continue
+		end
+
+		local tookVerifiedDamage = false
+		local sensorArmed = false
+		local stableSince = tick()
+		local lastHealth = hum.Health
+		local lastHit = 0
+		local stepAngle = 0
+
+		local healthConn = hum.HealthChanged:Connect(function(newHealth)
+			if newHealth <= 0 then return end
+			local isAtPipe = (hrp.Position - basePos).Magnitude <= CONFIG.MAX_VALID_DIST
+			if sensorArmed and isAtPipe and (lastHealth - newHealth) >= CONFIG.DAMAGE_EPSILON then
+				tookVerifiedDamage = true
+			else
+				lastHealth = newHealth
+			end
+		end)
+
+		setNoClip(true)
+
+		while isRunning and not tookVerifiedDamage and hum.Health > 0 and hrp.Parent do
+			if (hrp.Position - basePos).Magnitude > CONFIG.MAX_VALID_DIST then
+				sensorArmed = false
+				stableSince = tick()
+				lastHealth = hum.Health
+				updateStatus(string.format("%s: откат! Возвращаем...", pipe.name), THEME.statusWarn)
+			elseif not sensorArmed then
+				local elapsed = tick() - stableSince
+				if elapsed >= CONFIG.STABILIZE_TIME then
+					sensorArmed = true
+					lastHealth = hum.Health
+					updateStatus(string.format("%s: датчик активен, ждем урон", pipe.name), THEME.statusOk)
+				else
+					updateStatus(string.format("%s: закрепление (%.1fс)...", pipe.name, CONFIG.STABILIZE_TIME - elapsed), THEME.btnAction)
+				end
+			end
+
+			stepAngle += 1.2
+			local jiggleOffset = Vector3.new(math.cos(stepAngle) * CONFIG.JIGGLE_RADIUS, 0, math.sin(stepAngle) * CONFIG.JIGGLE_RADIUS)
+			hrp.CFrame = CFrame.new(basePos + jiggleOffset)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if tick() - lastHit >= CONFIG.HIT_INTERVAL then
+				lastHit = tick()
+				local tool = equipTool()
+				if tool then tool:Activate() end
+			end
+
+			task.wait(CONFIG.TP_LOOP_INTERVAL)
+		end
+
+		healthConn:Disconnect()
+		setNoClip(false)
+
+		if tookVerifiedDamage then
+			updateStatus(string.format("Урон от %s подтвержден!", pipe.name), THEME.statusOk)
+			task.wait(CONFIG.BETWEEN_PIPES_PAUSE)
+			return true
+		end
+	end
+
+	return false
+end
+
+local function startRun(fn)
+	if isRunning or isBusy then return end
+	actionToken += 1
+	isRunning = true
+	isBusy = true
+
+	task.spawn(function()
+		fn()
+		setNoClip(false)
+		isBusy = false
+	end)
+end
+
+--------------------------------------------------------------------
+-- ИНТЕРФЕЙС
+--------------------------------------------------------------------
+local oldGui = playerGui:FindFirstChild("PipeNavigatorGui")
+if oldGui then oldGui:Destroy() end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "PipeNavigatorGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local function round(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 8)
+	c.Parent = obj
+end
+
+local function stroke(obj, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = color or THEME.stroke
+	s.Thickness = thickness or 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+end
+
+local function makeButton(parent, props, onClick)
+	local btn = Instance.new("TextButton")
+	btn.Size = props.size or UDim2.new(1, 0, 0, 32)
+	btn.Position = props.pos or UDim2.new(0, 0, 0, 0)
+	if props.order then btn.LayoutOrder = props.order end
+	btn.BackgroundColor3 = props.bg or THEME.btnSpecial
+	btn.BorderSizePixel = 0
+	btn.TextColor3 = props.color or Color3.new(1, 1, 1)
+	btn.Text = props.text or ""
+	btn.Font = props.font or Enum.Font.GothamBold
+	btn.TextSize = props.textSize or 12
+	if props.visible ~= nil then btn.Visible = props.visible end
+	btn.Parent = parent
+	round(btn, props.radius or 8)
+	if props.stroke then stroke(btn, THEME.stroke, props.stroke) end
+	if onClick then btn.MouseButton1Click:Connect(onClick) end
+	return btn
+end
+
+local function makeRow(parent, order, height)
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, 0, 0, height or 32)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+	return row
+end
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 290, 0, 0)
+mainFrame.AutomaticSize = Enum.AutomaticSize.Y
+mainFrame.Position = UDim2.new(0, 25, 0.22, 0)
+mainFrame.BackgroundColor3 = THEME.bg
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+round(mainFrame, 12)
+stroke(mainFrame, THEME.stroke, 1.5)
+
+local mainLayout = Instance.new("UIListLayout")
+mainLayout.Padding = UDim.new(0, 8)
+mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
+mainLayout.Parent = mainFrame
+
+local mainPadding = Instance.new("UIPadding")
+mainPadding.PaddingTop = UDim.new(0, 12)
+mainPadding.PaddingBottom = UDim.new(0, 12)
+mainPadding.PaddingLeft = UDim.new(0, 12)
+mainPadding.PaddingRight = UDim.new(0, 12)
+mainPadding.Parent = mainFrame
+
+local openBtn
+local function toggleUI(visible)
+	mainFrame.Visible = visible
+	openBtn.Visible = not visible
+end
+
+openBtn = makeButton(screenGui, {
+	size = UDim2.new(0, 85, 0, 32),
+	pos = UDim2.new(0, 20, 0.45, 0),
+	bg = THEME.bg,
+	color = THEME.text,
+	text = "⚡ Меню",
+	textSize = 13,
+	radius = 16,
+	stroke = 1.5,
+	visible = false,
+}, function()
+	toggleUI(true)
+end)
+
+-- 1. Шапка
+local header = makeRow(mainFrame, 1, 24)
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -30, 1, 0)
+title.BackgroundTransparency = 1
+title.TextColor3 = THEME.text
+title.Text = "⚡ Naramato Manager"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+makeButton(header, {
+	size = UDim2.new(0, 24, 0, 24),
+	pos = UDim2.new(1, -24, 0, 0),
+	bg = THEME.card,
+	color = THEME.subtext,
+	text = "—",
+	textSize = 13,
+	radius = 6,
+	stroke = 1,
+}, function()
+	toggleUI(false)
+end)
+
+-- 2. Статус
+local statusCard = Instance.new("Frame")
+statusCard.LayoutOrder = 2
+statusCard.Size = UDim2.new(1, 0, 0, 32)
+statusCard.BackgroundColor3 = THEME.card
+statusCard.BorderSizePixel = 0
+statusCard.Parent = mainFrame
+round(statusCard, 8)
+stroke(statusCard, THEME.stroke, 1)
+
+local statusText = Instance.new("TextLabel")
+statusText.Size = UDim2.new(1, -16, 1, 0)
+statusText.Position = UDim2.new(0, 8, 0, 0)
+statusText.BackgroundTransparency = 1
+statusText.TextColor3 = THEME.statusWarn
+statusText.Text = "Загрузка..."
+statusText.Font = Enum.Font.GothamMedium
+statusText.TextSize = 12
+statusText.TextXAlignment = Enum.TextXAlignment.Left
+statusText.Parent = statusCard
+
+local function setStatus(text, color)
+	statusText.Text = text
+	statusText.TextColor3 = color or THEME.text
+end
+
+-- 3. Все трубы / Стоп
+local mainActions = makeRow(mainFrame, 3, 32)
+makeButton(mainActions, {
+	size = UDim2.new(0.68, -4, 1, 0),
+	bg = THEME.btnStart,
+	text = "▶ Все трубы",
+	textSize = 13,
+}, function()
+	startRun(function()
+		for _, pipe in ipairs(PIPE_POSITIONS) do
+			if not isRunning then break end
+			teleportUntilVerifiedDamage(pipe, setStatus)
+		end
+		if isRunning then
+			setStatus("Все трубы успешно пройдены!", THEME.statusOk)
+			isRunning = false
+		end
+	end)
+end)
+
+makeButton(mainActions, {
+	size = UDim2.new(0.32, 0, 1, 0),
+	pos = UDim2.new(0.68, 4, 0, 0),
+	bg = THEME.btnStop,
+	text = "⏹ Стоп",
+	textSize = 13,
+}, function()
+	isRunning = false
+	actionToken += 1
+	setNoClip(false)
+	setStatus("Остановлено", THEME.statusIdle)
+end)
+
+-- 4. Генератор / Коммуникация
+local quickGrid = makeRow(mainFrame, 4, 32)
+makeButton(quickGrid, {
+	size = UDim2.new(0.5, -4, 1, 0),
+	text = "⚡ Генератор",
+}, function()
+	isRunning = false
+	setNoClip(false)
+	setStatus("ТП к Генератору...", THEME.btnSpecial)
+	task.spawn(function()
+		if quickTeleport(GENERATOR_POS, setStatus) then
+			setStatus("У Генератора", THEME.statusOk)
+		end
+	end)
+end)
+
+makeButton(quickGrid, {
+	size = UDim2.new(0.5, -4, 1, 0),
+	pos = UDim2.new(0.5, 4, 0, 0),
+	text = "📡 Коммуникация",
+}, function()
+	isRunning = false
+	setNoClip(false)
+	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
+	task.spawn(function()
+		if quickTeleport(COMMUNIC_POS, setStatus) then
+			setStatus("У Коммуникаций", THEME.statusOk)
+		end
+	end)
+end)
+
+-- 5. Внешний / Внутренний люк
+local hatchGrid = makeRow(mainFrame, 5, 32)
+makeButton(hatchGrid, {
+	size = UDim2.new(0.5, -4, 1, 0),
+	text = "🕳️ Люк внешний",
+}, function()
+	isRunning = false
+	setNoClip(false)
+	setStatus("ТП к внешнему люку...", THEME.btnSpecial)
+	task.spawn(function()
+		if quickTeleport(OUTER_HATCH_POS, setStatus) then
+			setStatus("У внешнего люка", THEME.statusOk)
+		end
+	end)
+end)
+
+makeButton(hatchGrid, {
+	size = UDim2.new(0.5, -4, 1, 0),
+	pos = UDim2.new(0.5, 4, 0, 0),
+	text = "🚪 Люк внутренний",
+}, function()
+	isRunning = false
+	setNoClip(false)
+	setStatus("ТП к внутреннему люку...", THEME.btnSpecial)
+	task.spawn(function()
+		if quickTeleport(INNER_HATCH_POS, setStatus) then
+			setStatus("У внутреннего люка", THEME.statusOk)
+		end
+	end)
+end)
+
+-- 6-7. Список труб
+local pipesListFrame = Instance.new("ScrollingFrame")
+pipesListFrame.LayoutOrder = 7
+pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
+pipesListFrame.BackgroundColor3 = THEME.card
+pipesListFrame.BorderSizePixel = 0
+pipesListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+pipesListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+pipesListFrame.ScrollBarThickness = 4
+pipesListFrame.Visible = false
+pipesListFrame.Parent = mainFrame
+round(pipesListFrame, 8)
+stroke(pipesListFrame, THEME.stroke, 1)
+
+local pipeListLayout = Instance.new("UIListLayout")
+pipeListLayout.Padding = UDim.new(0, 4)
+pipeListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+pipeListLayout.Parent = pipesListFrame
+
+local pipeListPad = Instance.new("UIPadding")
+pipeListPad.PaddingTop = UDim.new(0, 6)
+pipeListPad.PaddingBottom = UDim.new(0, 6)
+pipeListPad.PaddingLeft = UDim.new(0, 6)
+pipeListPad.PaddingRight = UDim.new(0, 6)
+pipeListPad.Parent = pipesListFrame
+
+local btnSelect
+btnSelect = makeButton(mainFrame, {
+	order = 6,
+	bg = THEME.btnAction,
+	font = Enum.Font.GothamMedium,
+	text = "📋 Выбрать трубу (меню) ▼",
+}, function()
+	pipesListFrame.Visible = not pipesListFrame.Visible
+	btnSelect.Text = pipesListFrame.Visible and "📋 Скрыть список ▲" or "📋 Выбрать трубу (меню) ▼"
+end)
+
+for index, pipe in ipairs(PIPE_POSITIONS) do
+	makeButton(pipesListFrame, {
+		order = index,
+		size = UDim2.new(1, -6, 0, 26),
+		bg = THEME.bg,
+		color = THEME.text,
+		font = Enum.Font.Gotham,
+		text = string.format("Труба %d (держать до урона)", pipe.id),
+		radius = 6,
+	}, function()
+		startRun(function()
+			teleportUntilVerifiedDamage(pipe, setStatus)
+			if isRunning then
+				setStatus(string.format("%s пройдена!", pipe.name), THEME.statusOk)
+				isRunning = false
+			end
+		end)
+	end)
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == CONFIG.TOGGLE_KEY then
+		toggleUI(not mainFrame.Visible)
+	end
+end)
+
+setStatus("Готов к работе", THEME.statusIdle)
