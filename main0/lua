@@ -23,8 +23,11 @@ local CONFIG = {
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
 	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора и коммуникаций (сек)
 	OUTER_HATCH_BURST_COUNT = 25,  -- Количество быстрых телепортов в серии к внешнему люку
-	OUTER_HATCH_BURST_INTERVAL = 0.05, -- Интервал между телепортами серии (сек)
-	OUTER_HATCH_JIGGLE = 0.2,      -- Микро-смещение при серии телепортов к люку
+	OUTER_HATCH_BURST_INTERVAL = 0.05, -- Интервал между телепортами серии к внешнему люку (сек)
+	OUTER_HATCH_JIGGLE = 0.2,      -- Микро-смещение при серии телепортов к внешнему люку
+	INNER_HATCH_BURST_COUNT = 25,  -- Количество быстрых телепортов в серии к внутреннему люку
+	INNER_HATCH_BURST_INTERVAL = 0.05, -- Интервал между телепортами серии к внутреннему люку (сек)
+	INNER_HATCH_JIGGLE = 0.2,      -- Микро-смещение при серии телепортов к внутреннему люку
 }
 
 local PIPE_POSITIONS = {
@@ -43,6 +46,7 @@ local PIPE_POSITIONS = {
 local GENERATOR_POS   = Vector3.new(-1714.53, 133.61, 3343.56)
 local COMMUNIC_POS    = Vector3.new(-2708.10, 231.62, 3462.68)
 local OUTER_HATCH_POS = Vector3.new(-4199.15, 83.73, 3998.44)
+local INNER_HATCH_POS = nil
 
 local THEME = {
 	bg = Color3.fromRGB(20, 22, 28),
@@ -172,7 +176,7 @@ local function quickTeleport(targetPos, updateStatus)
 	end
 end
 
-local function burstTeleport(targetPos, updateStatus)
+local function burstTeleport(targetPos, updateStatus, burstCount, burstInterval, jiggleRadius, labelPrefix)
 	burstToken = burstToken + 1
 	local currentToken = burstToken
 
@@ -187,7 +191,7 @@ local function burstTeleport(targetPos, updateStatus)
 	setNoClip(true)
 
 	local completed = true
-	for i = 1, CONFIG.OUTER_HATCH_BURST_COUNT do
+	for i = 1, burstCount do
 		if burstToken ~= currentToken or not hrp.Parent or hum.Health <= 0 then
 			completed = false
 			break
@@ -195,9 +199,9 @@ local function burstTeleport(targetPos, updateStatus)
 
 		local angle = i * 1.35
 		local offset = Vector3.new(
-			math.cos(angle) * CONFIG.OUTER_HATCH_JIGGLE,
+			math.cos(angle) * jiggleRadius,
 			0,
-			math.sin(angle) * CONFIG.OUTER_HATCH_JIGGLE
+			math.sin(angle) * jiggleRadius
 		)
 
 		hrp.CFrame = CFrame.new(baseDest + offset)
@@ -206,12 +210,12 @@ local function burstTeleport(targetPos, updateStatus)
 
 		if updateStatus then
 			updateStatus(
-				string.format("Серия ТП к люку (%d/%d)...", i, CONFIG.OUTER_HATCH_BURST_COUNT),
+				string.format("%s (%d/%d)...", labelPrefix, i, burstCount),
 				THEME.statusWarn
 			)
 		end
 
-		task.wait(CONFIG.OUTER_HATCH_BURST_INTERVAL)
+		task.wait(burstInterval)
 	end
 
 	if burstToken == currentToken then
@@ -497,166 +501,5 @@ btnComm.TextSize = 12
 btnComm.Parent = quickGrid
 round(btnComm, 8)
 
--- Люк внешний
-local btnOuterHatch = Instance.new("TextButton")
-btnOuterHatch.LayoutOrder = 5
-btnOuterHatch.Size = UDim2.new(1, 0, 0, 32)
-btnOuterHatch.BackgroundColor3 = THEME.btnSpecial
-btnOuterHatch.BorderSizePixel = 0
-btnOuterHatch.TextColor3 = Color3.new(1, 1, 1)
-btnOuterHatch.Text = "🕳️ Люк внешний"
-btnOuterHatch.Font = Enum.Font.GothamBold
-btnOuterHatch.TextSize = 12
-btnOuterHatch.Parent = mainFrame
-round(btnOuterHatch, 8)
-
--- Список труб
-local btnSelect = Instance.new("TextButton")
-btnSelect.LayoutOrder = 6
-btnSelect.Size = UDim2.new(1, 0, 0, 32)
-btnSelect.BackgroundColor3 = THEME.btnAction
-btnSelect.BorderSizePixel = 0
-btnSelect.TextColor3 = Color3.new(1, 1, 1)
-btnSelect.Text = "📋 Выбрать трубу (меню) ▼"
-btnSelect.Font = Enum.Font.GothamMedium
-btnSelect.TextSize = 12
-btnSelect.Parent = mainFrame
-round(btnSelect, 8)
-
-local pipesListFrame = Instance.new("ScrollingFrame")
-pipesListFrame.LayoutOrder = 7
-pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
-pipesListFrame.BackgroundColor3 = THEME.card
-pipesListFrame.BorderSizePixel = 0
-pipesListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-pipesListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-pipesListFrame.ScrollBarThickness = 4
-pipesListFrame.Visible = false
-pipesListFrame.Parent = mainFrame
-round(pipesListFrame, 8)
-stroke(pipesListFrame, THEME.stroke, 1)
-
-local pipeListLayout = Instance.new("UIListLayout")
-pipeListLayout.Padding = UDim.new(0, 4)
-pipeListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-pipeListLayout.Parent = pipesListFrame
-
-local pipeListPad = Instance.new("UIPadding")
-pipeListPad.PaddingTop = UDim.new(0, 6)
-pipeListPad.PaddingBottom = UDim.new(0, 6)
-pipeListPad.PaddingLeft = UDim.new(0, 6)
-pipeListPad.PaddingRight = UDim.new(0, 6)
-pipeListPad.Parent = pipesListFrame
-
---------------------------------------------------------------------
--- ЗАПУСК РАБОЧЕГО ПОТОКА (один за раз)
---------------------------------------------------------------------
-local function startRun(fn)
-	if isRunning or isBusy then return end
-	burstToken = burstToken + 1
-	isRunning = true
-	isBusy = true
-
-	task.spawn(function()
-		fn()
-		setNoClip(false)
-		isBusy = false
-	end)
-end
-
-for index, pipe in ipairs(PIPE_POSITIONS) do
-	local pBtn = Instance.new("TextButton")
-	pBtn.LayoutOrder = index
-	pBtn.Size = UDim2.new(1, -6, 0, 26)
-	pBtn.BackgroundColor3 = THEME.bg
-	pBtn.BorderSizePixel = 0
-	pBtn.TextColor3 = THEME.text
-	pBtn.Text = string.format("Труба %d (держать до урона)", pipe.id)
-	pBtn.Font = Enum.Font.Gotham
-	pBtn.TextSize = 12
-	pBtn.Parent = pipesListFrame
-	round(pBtn, 6)
-
-	pBtn.MouseButton1Click:Connect(function()
-		startRun(function()
-			teleportUntilVerifiedDamage(pipe, setStatus)
-			if isRunning then
-				setStatus(string.format("%s пройдена!", pipe.name), THEME.statusOk)
-				isRunning = false
-			end
-		end)
-	end)
-end
-
---------------------------------------------------------------------
--- СОБЫТИЯ КНОПОК
---------------------------------------------------------------------
-btnSelect.MouseButton1Click:Connect(function()
-	pipesListFrame.Visible = not pipesListFrame.Visible
-	btnSelect.Text = pipesListFrame.Visible and "📋 Скрыть список ▲" or "📋 Выбрать трубу (меню) ▼"
-end)
-
-btnGen.MouseButton1Click:Connect(function()
-	isRunning = false
-	burstToken = burstToken + 1
-	setNoClip(false)
-	setStatus("ТП к Генератору...", THEME.btnSpecial)
-	quickTeleport(GENERATOR_POS, setStatus)
-	setStatus("У Генератора", THEME.statusOk)
-end)
-
-btnComm.MouseButton1Click:Connect(function()
-	isRunning = false
-	burstToken = burstToken + 1
-	setNoClip(false)
-	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
-	quickTeleport(COMMUNIC_POS, setStatus)
-	setStatus("У Коммуникаций", THEME.statusOk)
-end)
-
-btnOuterHatch.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("Серия ТП к внешнему люку...", THEME.btnSpecial)
-	task.spawn(function()
-		local ok = burstTeleport(OUTER_HATCH_POS, setStatus)
-		if ok then
-			setStatus("У внешнего люка", THEME.statusOk)
-		end
-	end)
-end)
-
-btnStop.MouseButton1Click:Connect(function()
-	isRunning = false
-	burstToken = burstToken + 1
-	setNoClip(false)
-	setStatus("Остановлено", THEME.statusIdle)
-end)
-
-btnStart.MouseButton1Click:Connect(function()
-	startRun(function()
-		for _, pipe in ipairs(PIPE_POSITIONS) do
-			if not isRunning then break end
-			teleportUntilVerifiedDamage(pipe, setStatus)
-		end
-
-		if isRunning then
-			setStatus("Все трубы успешно пройдены!", THEME.statusOk)
-			isRunning = false
-		end
-	end)
-end)
-
-local function toggleUI(visible)
-	mainFrame.Visible = visible
-	openBtn.Visible = not visible
-end
-
-minimizeBtn.MouseButton1Click:Connect(function() toggleUI(false) end)
-openBtn.MouseButton1Click:Connect(function() toggleUI(true) end)
-
-UserInputService.InputBegan:Connect(function(input, processed)
-	if not processed and input.KeyCode == CONFIG.TOGGLE_KEY then
-		toggleUI(not mainFrame.Visible)
-	end
-end)
+-- Люки: внешний и внутренний
+local hatchGrid = Instance.new("Frame")
