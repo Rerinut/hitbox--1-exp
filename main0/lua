@@ -503,3 +503,240 @@ round(btnComm, 8)
 
 -- Люки: внешний и внутренний
 local hatchGrid = Instance.new("Frame")
+hatchGrid.LayoutOrder = 5
+hatchGrid.Size = UDim2.new(1, 0, 0, 32)
+hatchGrid.BackgroundTransparency = 1
+hatchGrid.Parent = mainFrame
+
+local btnOuterHatch = Instance.new("TextButton")
+btnOuterHatch.Size = UDim2.new(0.5, -4, 1, 0)
+btnOuterHatch.BackgroundColor3 = THEME.btnSpecial
+btnOuterHatch.BorderSizePixel = 0
+btnOuterHatch.TextColor3 = Color3.new(1, 1, 1)
+btnOuterHatch.Text = "🕳️ Люк внешний"
+btnOuterHatch.Font = Enum.Font.GothamBold
+btnOuterHatch.TextSize = 12
+btnOuterHatch.Parent = hatchGrid
+round(btnOuterHatch, 8)
+
+local btnInnerHatch = Instance.new("TextButton")
+btnInnerHatch.Size = UDim2.new(0.5, -4, 1, 0)
+btnInnerHatch.Position = UDim2.new(0.5, 4, 0, 0)
+btnInnerHatch.BackgroundColor3 = THEME.btnSpecial
+btnInnerHatch.BorderSizePixel = 0
+btnInnerHatch.TextColor3 = Color3.new(1, 1, 1)
+btnInnerHatch.Text = "🚪 Люк внутренний"
+btnInnerHatch.Font = Enum.Font.GothamBold
+btnInnerHatch.TextSize = 12
+btnInnerHatch.Parent = hatchGrid
+round(btnInnerHatch, 8)
+
+-- Вычисление координат внутреннего люка
+local btnGetInnerCoords = Instance.new("TextButton")
+btnGetInnerCoords.LayoutOrder = 6
+btnGetInnerCoords.Size = UDim2.new(1, 0, 0, 30)
+btnGetInnerCoords.BackgroundColor3 = THEME.btnAction
+btnGetInnerCoords.BorderSizePixel = 0
+btnGetInnerCoords.TextColor3 = Color3.new(1, 1, 1)
+btnGetInnerCoords.Text = "📍 Вычислить коорд. вн. люка"
+btnGetInnerCoords.Font = Enum.Font.GothamBold
+btnGetInnerCoords.TextSize = 12
+btnGetInnerCoords.Parent = mainFrame
+round(btnGetInnerCoords, 8)
+
+-- Список труб
+local btnSelect = Instance.new("TextButton")
+btnSelect.LayoutOrder = 7
+btnSelect.Size = UDim2.new(1, 0, 0, 32)
+btnSelect.BackgroundColor3 = THEME.btnAction
+btnSelect.BorderSizePixel = 0
+btnSelect.TextColor3 = Color3.new(1, 1, 1)
+btnSelect.Text = "📋 Выбрать трубу (меню) ▼"
+btnSelect.Font = Enum.Font.GothamMedium
+btnSelect.TextSize = 12
+btnSelect.Parent = mainFrame
+round(btnSelect, 8)
+
+local pipesListFrame = Instance.new("ScrollingFrame")
+pipesListFrame.LayoutOrder = 8
+pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
+pipesListFrame.BackgroundColor3 = THEME.card
+pipesListFrame.BorderSizePixel = 0
+pipesListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+pipesListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+pipesListFrame.ScrollBarThickness = 4
+pipesListFrame.Visible = false
+pipesListFrame.Parent = mainFrame
+round(pipesListFrame, 8)
+stroke(pipesListFrame, THEME.stroke, 1)
+
+local pipeListLayout = Instance.new("UIListLayout")
+pipeListLayout.Padding = UDim.new(0, 4)
+pipeListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+pipeListLayout.Parent = pipesListFrame
+
+local pipeListPad = Instance.new("UIPadding")
+pipeListPad.PaddingTop = UDim.new(0, 6)
+pipeListPad.PaddingBottom = UDim.new(0, 6)
+pipeListPad.PaddingLeft = UDim.new(0, 6)
+pipeListPad.PaddingRight = UDim.new(0, 6)
+pipeListPad.Parent = pipesListFrame
+
+--------------------------------------------------------------------
+-- ЗАПУСК РАБОЧЕГО ПОТОКА (один за раз)
+--------------------------------------------------------------------
+local function startRun(fn)
+	if isRunning or isBusy then return end
+	burstToken = burstToken + 1
+	isRunning = true
+	isBusy = true
+
+	task.spawn(function()
+		fn()
+		setNoClip(false)
+		isBusy = false
+	end)
+end
+
+for index, pipe in ipairs(PIPE_POSITIONS) do
+	local pBtn = Instance.new("TextButton")
+	pBtn.LayoutOrder = index
+	pBtn.Size = UDim2.new(1, -6, 0, 26)
+	pBtn.BackgroundColor3 = THEME.bg
+	pBtn.BorderSizePixel = 0
+	pBtn.TextColor3 = THEME.text
+	pBtn.Text = string.format("Труба %d (держать до урона)", pipe.id)
+	pBtn.Font = Enum.Font.Gotham
+	pBtn.TextSize = 12
+	pBtn.Parent = pipesListFrame
+	round(pBtn, 6)
+
+	pBtn.MouseButton1Click:Connect(function()
+		startRun(function()
+			teleportUntilVerifiedDamage(pipe, setStatus)
+			if isRunning then
+				setStatus(string.format("%s пройдена!", pipe.name), THEME.statusOk)
+				isRunning = false
+			end
+		end)
+	end)
+end
+
+--------------------------------------------------------------------
+-- СОБЫТИЯ КНОПОК
+--------------------------------------------------------------------
+btnSelect.MouseButton1Click:Connect(function()
+	pipesListFrame.Visible = not pipesListFrame.Visible
+	btnSelect.Text = pipesListFrame.Visible and "📋 Скрыть список ▲" or "📋 Выбрать трубу (меню) ▼"
+end)
+
+btnGen.MouseButton1Click:Connect(function()
+	isRunning = false
+	burstToken = burstToken + 1
+	setNoClip(false)
+	setStatus("ТП к Генератору...", THEME.btnSpecial)
+	quickTeleport(GENERATOR_POS, setStatus)
+	setStatus("У Генератора", THEME.statusOk)
+end)
+
+btnComm.MouseButton1Click:Connect(function()
+	isRunning = false
+	burstToken = burstToken + 1
+	setNoClip(false)
+	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
+	quickTeleport(COMMUNIC_POS, setStatus)
+	setStatus("У Коммуникаций", THEME.statusOk)
+end)
+
+btnOuterHatch.MouseButton1Click:Connect(function()
+	isRunning = false
+	setNoClip(false)
+	setStatus("Серия ТП к внешнему люку...", THEME.btnSpecial)
+	task.spawn(function()
+		local ok = burstTeleport(
+			OUTER_HATCH_POS,
+			setStatus,
+			CONFIG.OUTER_HATCH_BURST_COUNT,
+			CONFIG.OUTER_HATCH_BURST_INTERVAL,
+			CONFIG.OUTER_HATCH_JIGGLE,
+			"Серия ТП к внешнему люку"
+		)
+		if ok then
+			setStatus("У внешнего люка", THEME.statusOk)
+		end
+	end)
+end)
+
+btnGetInnerCoords.MouseButton1Click:Connect(function()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		setStatus("Нет HumanoidRootPart для замера", THEME.statusWarn)
+		return
+	end
+
+	local pos = hrp.Position
+	INNER_HATCH_POS = pos
+	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z)
+	print("[Naramato Manager] INNER_HATCH_POS = " .. formatted)
+	setStatus(string.format("Вн. люк: %.1f, %.1f, %.1f", pos.X, pos.Y, pos.Z), THEME.statusOk)
+end)
+
+btnInnerHatch.MouseButton1Click:Connect(function()
+	if not INNER_HATCH_POS then
+		setStatus("Сначала вычисли коорд. вн. люка!", THEME.statusWarn)
+		return
+	end
+
+	isRunning = false
+	setNoClip(false)
+	setStatus("Серия ТП к внутреннему люку...", THEME.btnSpecial)
+	task.spawn(function()
+		local ok = burstTeleport(
+			INNER_HATCH_POS,
+			setStatus,
+			CONFIG.INNER_HATCH_BURST_COUNT,
+			CONFIG.INNER_HATCH_BURST_INTERVAL,
+			CONFIG.INNER_HATCH_JIGGLE,
+			"Серия ТП к внутреннему люку"
+		)
+		if ok then
+			setStatus("У внутреннего люка", THEME.statusOk)
+		end
+	end)
+end)
+
+btnStop.MouseButton1Click:Connect(function()
+	isRunning = false
+	burstToken = burstToken + 1
+	setNoClip(false)
+	setStatus("Остановлено", THEME.statusIdle)
+end)
+
+btnStart.MouseButton1Click:Connect(function()
+	startRun(function()
+		for _, pipe in ipairs(PIPE_POSITIONS) do
+			if not isRunning then break end
+			teleportUntilVerifiedDamage(pipe, setStatus)
+		end
+
+		if isRunning then
+			setStatus("Все трубы успешно пройдены!", THEME.statusOk)
+			isRunning = false
+		end
+	end)
+end)
+
+local function toggleUI(visible)
+	mainFrame.Visible = visible
+	openBtn.Visible = not visible
+end
+
+minimizeBtn.MouseButton1Click:Connect(function() toggleUI(false) end)
+openBtn.MouseButton1Click:Connect(function() toggleUI(true) end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == CONFIG.TOGGLE_KEY then
+		toggleUI(not mainFrame.Visible)
+	end
+end)
