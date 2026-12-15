@@ -1,4 +1,4 @@
--- Standalone LocalScript: Naramato Manager v2.4 (Respawn-Catch Hatch TP)
+-- Standalone LocalScript: Naramato Manager v2.5 (Instant Post-Death Heartbeat TP)
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -23,15 +23,20 @@ local CONFIG = {
 	TOOL_NAME = nil,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
 	SPECIAL_HOLD_TIME = 5.0,
+
+	-- Обычная серия (пока жив)
 	OUTER_HATCH_BURST_COUNT = 12,
 	OUTER_HATCH_BURST_INTERVAL = 0.20,
 	OUTER_HATCH_JIGGLE = 0,
 	INNER_HATCH_BURST_COUNT = 12,
 	INNER_HATCH_BURST_INTERVAL = 0.20,
 	INNER_HATCH_JIGGLE = 0,
-	HATCH_RESPAWN_WATCH_TIME = 3.0,    -- страховка после ТП: ловим респавн, если взорвался чуть позже
-	HATCH_MAX_RESPAWN_CATCH = 2,       -- макс. количество перехватов респавна за нажатие
-	RESPAWN_TP_DELAY = 0.15,           -- пауза после респавна перед переносом на точку
+
+	-- Мгновенный быстрый спам сразу после смерти и на респавне
+	POST_DEATH_BURST_COUNT = 120,      -- кол-во быстрых ТП после смерти (120 кадров ≈ 2 сек)
+	POST_DEATH_BURST_INTERVAL = 0,     -- 0 = каждый кадр (Heartbeat), максимально быстро
+	HATCH_RESPAWN_WATCH_TIME = 5.0,    -- сколько сек после ТП ждать возможного взрыва
+	HATCH_MAX_RESPAWN_CATCH = 3,       -- сколько смертей подряд перехватывать
 }
 
 local PIPE_POSITIONS = {
@@ -126,32 +131,6 @@ local function waitForRespawn()
 	end
 end
 
-local function waitForRespawnToken(myToken, updateStatus, labelPrefix)
-	local waited = false
-	while actionToken == myToken do
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hrp and hrp.Parent and hum and hum.Health > 0 then
-			if waited and CONFIG.RESPAWN_TP_DELAY > 0 then
-				task.wait(CONFIG.RESPAWN_TP_DELAY)
-				char = player.Character
-				hrp = char and char:FindFirstChild("HumanoidRootPart")
-				hum = char and char:FindFirstChildOfClass("Humanoid")
-			end
-			if hrp and hrp.Parent and hum and hum.Health > 0 then
-				return char, hrp, hum
-			end
-		end
-		waited = true
-		if updateStatus then
-			updateStatus(labelPrefix .. ": ждем респавн...", THEME.statusWarn)
-		end
-		task.wait(0.05)
-	end
-	return nil, nil, nil
-end
-
 local function equipTool()
 	local char = player.Character
 	if not char then return nil end
@@ -166,6 +145,15 @@ local function equipTool()
 		tool.Parent = char
 	end
 	return tool
+end
+
+local function teleportRoot(hrp, hum, cf)
+	hrp.CFrame = cf
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	if hum and hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Freefall then
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
 end
 
 local function quickTeleport(targetPos, updateStatus)
@@ -209,45 +197,96 @@ local function burstTeleport(targetPos, updateStatus, count, interval, jiggle, l
 	actionToken += 1
 	local myToken = actionToken
 
-	local baseDest = targetPos + Vector3.new(0, CONFIG.HATCH_HEIGHT_OFFSET, 0)
+	-- Подгружаем чанки в фоне, чтобы не тормозить момент респавна
+	task.spawn(function()
+		pcall(function()
+			player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
+		end)
+	end)
+
+	local basePos = targetPos + Vector3.new(0, CONFIG.HATCH_HEIGHT_OFFSET, 0)
+	local baseCF = CFrame.new(basePos)
 	local respawnCatches = 0
 
-	local function runBurst(hrp, hum)
-		for i = 1, count do
+	local function runLoop(hrp, hum, totalCount, stepInterval, useJiggle, tag)
+		for i = 1, totalCount do
 			if actionToken ~= myToken then return "cancelled" end
 			if not hrp.Parent or hum.Health <= 0 then return "died" end
 
-			local offset = Vector3.zero
-			if jiggle and jiggle > 0 then
+			local cf = baseCF
+			if useJiggle and useJiggle > 0 then
 				local angle = i * 1.35
-				offset = Vector3.new(math.cos(angle) * jiggle, 0, math.sin(angle) * jiggle)
+				cf = CFrame.new(basePos + Vector3.new(math.cos(angle) * useJiggle, 0, math.sin(angle) * useJiggle))
 			end
 
-			hrp.CFrame = CFrame.new(baseDest + offset)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
+			teleportRoot(hrp, hum, cf)
 
-			if hum:GetState() == Enum.HumanoidStateType.Freefall then
-				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			if updateStatus and (stepInterval > 0 or i == 1 or i % 5 == 0 or i == totalCount) then
+				updateStatus(string.format("%s (%d/%d)...", tag, i, totalCount), THEME.statusWarn)
 			end
 
-			if updateStatus then
-				updateStatus(string.format("%s (%d/%d)...", labelPrefix, i, count), THEME.statusWarn)
+			if stepInterval > 0 then
+				task.wait(stepInterval)
+			else
+				RunService.Heartbeat:Wait()
 			end
-			task.wait(interval)
 		end
 		return "done"
 	end
 
+	local function spamUntilRespawn(deadChar)
+		if updateStatus then
+			updateStatus(labelPrefix .. ": смерть! Быстрый ТП...", THEME.statusWarn)
+		end
+
+		while actionToken == myToken do
+			local curChar = player.Character
+			local curHrp = curChar and curChar:FindFirstChild("HumanoidRootPart")
+			local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+
+			-- Пока тело умирает, продолжаем мгновенно тянуть HRP на точку
+			if curHrp and curHrp.Parent then
+				pcall(teleportRoot, curHrp, curHum, baseCF)
+			end
+
+			-- Как только появился живой персонаж (новый или возрожденный), сразу отдаем его в серию
+			if curChar and curHrp and curHrp.Parent and curHum and curHum.Health > 0 then
+				if curChar ~= deadChar or deadChar == nil then
+					return curChar, curHrp, curHum
+				end
+			end
+
+			RunService.Heartbeat:Wait()
+		end
+		return nil, nil, nil
+	end
+
+	local postDeathMode = false
+
 	while actionToken == myToken do
-		local _, hrp, hum = waitForRespawnToken(myToken, updateStatus, labelPrefix)
-		if not hrp or not hum then return false end
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
 
-		pcall(function()
-			player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
-		end)
+		if not char or not hrp or not hrp.Parent or not hum or hum.Health <= 0 then
+			postDeathMode = true
+			char, hrp, hum = spamUntilRespawn(char)
+			if not hrp or not hum then return false end
+		end
 
-		local result = runBurst(hrp, hum)
+		local result
+		if postDeathMode then
+			result = runLoop(
+				hrp, hum,
+				CONFIG.POST_DEATH_BURST_COUNT,
+				CONFIG.POST_DEATH_BURST_INTERVAL,
+				0,
+				labelPrefix .. " [СПАМ]"
+			)
+		else
+			result = runLoop(hrp, hum, count, interval, jiggle, labelPrefix)
+		end
+
 		if result == "cancelled" then
 			return false
 		elseif result == "died" then
@@ -255,10 +294,11 @@ local function burstTeleport(targetPos, updateStatus, count, interval, jiggle, l
 			if respawnCatches > CONFIG.HATCH_MAX_RESPAWN_CATCH then
 				return false
 			end
+			postDeathMode = true
 			continue
 		end
 
-		-- Страховка: если взрыв убьет чуть позже, перехватываем респавн и ставим на точку
+		-- Покадрово следим за смертью, чтобы мгновенно среагировать на взрыв
 		local watchStart = tick()
 		local diedAfter = false
 		while actionToken == myToken and (tick() - watchStart) < CONFIG.HATCH_RESPAWN_WATCH_TIME do
@@ -270,13 +310,14 @@ local function burstTeleport(targetPos, updateStatus, count, interval, jiggle, l
 				local left = CONFIG.HATCH_RESPAWN_WATCH_TIME - (tick() - watchStart)
 				updateStatus(string.format("%s: страховка (%.1fс)", labelPrefix, left), THEME.statusOk)
 			end
-			task.wait(0.1)
+			RunService.Heartbeat:Wait()
 		end
 
 		if actionToken ~= myToken then return false end
 
 		if diedAfter and respawnCatches < CONFIG.HATCH_MAX_RESPAWN_CATCH then
 			respawnCatches += 1
+			postDeathMode = true
 			continue
 		end
 
