@@ -21,7 +21,10 @@ local CONFIG = {
 	STREAM_TIMEOUT = 3,            -- подгрузка чанков
 	TOOL_NAME = nil,               -- nil = брать любой инструмент
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
-	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора, коммуникаций и внешнего люка (сек)
+	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора и коммуникаций (сек)
+	OUTER_HATCH_BURST_COUNT = 25,  -- Количество быстрых телепортов в серии к внешнему люку
+	OUTER_HATCH_BURST_INTERVAL = 0.05, -- Интервал между телепортами серии (сек)
+	OUTER_HATCH_JIGGLE = 0.2,      -- Микро-смещение при серии телепортов к люку
 }
 
 local PIPE_POSITIONS = {
@@ -58,6 +61,7 @@ local THEME = {
 
 local isRunning = false
 local isBusy = false
+local burstToken = 0
 local noclipConn = nil
 local noclipChanged = {}
 
@@ -166,6 +170,55 @@ local function quickTeleport(targetPos, updateStatus)
 
 		task.wait(0.1)
 	end
+end
+
+local function burstTeleport(targetPos, updateStatus)
+	burstToken = burstToken + 1
+	local currentToken = burstToken
+
+	local _, hrp, hum = getCharParts()
+	if not hrp or not hum or hum.Health <= 0 then return false end
+
+	pcall(function()
+		player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
+	end)
+
+	local baseDest = targetPos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0)
+	setNoClip(true)
+
+	local completed = true
+	for i = 1, CONFIG.OUTER_HATCH_BURST_COUNT do
+		if burstToken ~= currentToken or not hrp.Parent or hum.Health <= 0 then
+			completed = false
+			break
+		end
+
+		local angle = i * 1.35
+		local offset = Vector3.new(
+			math.cos(angle) * CONFIG.OUTER_HATCH_JIGGLE,
+			0,
+			math.sin(angle) * CONFIG.OUTER_HATCH_JIGGLE
+		)
+
+		hrp.CFrame = CFrame.new(baseDest + offset)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+
+		if updateStatus then
+			updateStatus(
+				string.format("Серия ТП к люку (%d/%d)...", i, CONFIG.OUTER_HATCH_BURST_COUNT),
+				THEME.statusWarn
+			)
+		end
+
+		task.wait(CONFIG.OUTER_HATCH_BURST_INTERVAL)
+	end
+
+	if burstToken == currentToken then
+		setNoClip(false)
+	end
+
+	return completed
 end
 
 --------------------------------------------------------------------
@@ -500,6 +553,7 @@ pipeListPad.Parent = pipesListFrame
 --------------------------------------------------------------------
 local function startRun(fn)
 	if isRunning or isBusy then return end
+	burstToken = burstToken + 1
 	isRunning = true
 	isBusy = true
 
@@ -544,6 +598,7 @@ end)
 
 btnGen.MouseButton1Click:Connect(function()
 	isRunning = false
+	burstToken = burstToken + 1
 	setNoClip(false)
 	setStatus("ТП к Генератору...", THEME.btnSpecial)
 	quickTeleport(GENERATOR_POS, setStatus)
@@ -552,6 +607,7 @@ end)
 
 btnComm.MouseButton1Click:Connect(function()
 	isRunning = false
+	burstToken = burstToken + 1
 	setNoClip(false)
 	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
 	quickTeleport(COMMUNIC_POS, setStatus)
@@ -561,13 +617,18 @@ end)
 btnOuterHatch.MouseButton1Click:Connect(function()
 	isRunning = false
 	setNoClip(false)
-	setStatus("ТП к внешнему люку...", THEME.btnSpecial)
-	quickTeleport(OUTER_HATCH_POS, setStatus)
-	setStatus("У внешнего люка", THEME.statusOk)
+	setStatus("Серия ТП к внешнему люку...", THEME.btnSpecial)
+	task.spawn(function()
+		local ok = burstTeleport(OUTER_HATCH_POS, setStatus)
+		if ok then
+			setStatus("У внешнего люка", THEME.statusOk)
+		end
+	end)
 end)
 
 btnStop.MouseButton1Click:Connect(function()
 	isRunning = false
+	burstToken = burstToken + 1
 	setNoClip(false)
 	setStatus("Остановлено", THEME.statusIdle)
 end)
