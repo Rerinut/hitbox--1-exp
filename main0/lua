@@ -1,4 +1,4 @@
--- Standalone LocalScript: Naramato Manager v2 (Strict Verified Pipe Damage Lock) - исправленная версия
+-- Standalone LocalScript: Naramato Manager v2 (с определением координат)
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -11,7 +11,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 --------------------------------------------------------------------
 local CONFIG = {
 	TELEPORT_HEIGHT_OFFSET = 0.5,  -- смещение по высоте у трубы
-	TP_LOOP_INTERVAL = 0.04,        -- частота удержания позиции (сек)
+	TP_LOOP_INTERVAL = 0.04,       -- частота удержания позиции (сек)
 	STABILIZE_TIME = 0.8,          -- сколько сек нужно простоять у новой трубы без отката до включения датчика
 	MAX_VALID_DIST = 4.5,          -- макс. радиус от трубы, внутри которого урон считается валидным
 	JIGGLE_RADIUS = 0.25,          -- микро-смещение для срабатывания серверного .Touched трубы
@@ -21,8 +21,12 @@ local CONFIG = {
 	STREAM_TIMEOUT = 3,            -- подгрузка чанков
 	TOOL_NAME = nil,               -- nil = брать любой инструмент
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
-	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора и коммуникаций (сек)
+	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора, коммуникаций и новой точки (сек)
 }
+
+local GENERATOR_POS = Vector3.new(-1714.53, 133.61, 3343.56)
+local COMMUNIC_POS  = Vector3.new(-2708.10, 231.62, 3462.68)
+local NEW_POINT_POS = Vector3.new(0, 0, 0) -- <-- ВСТАВЬ КООРДИНАТЫ СЮДА
 
 local PIPE_POSITIONS = {
 	{id = 1,  name = "Труба 1",  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
@@ -36,9 +40,6 @@ local PIPE_POSITIONS = {
 	{id = 9,  name = "Труба 9",  pos = Vector3.new(-3464.73, 110.50, 5665.48)},
 	{id = 10, name = "Труба 10", pos = Vector3.new(-3568.99, 93.50, 5742.89)},
 }
-
-local GENERATOR_POS = Vector3.new(-1714.53, 133.61, 3343.56)
-local COMMUNIC_POS  = Vector3.new(-2708.10, 231.62, 3462.68)
 
 local THEME = {
 	bg = Color3.fromRGB(20, 22, 28),
@@ -56,9 +57,9 @@ local THEME = {
 }
 
 local isRunning = false
-local isBusy = false         -- рабочий поток еще не завершился
+local isBusy = false
 local noclipConn = nil
-local noclipChanged = {}      -- части, у которых мы отключили CanCollide
+local noclipChanged = {}
 
 --------------------------------------------------------------------
 -- ФИЗИКА И ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
@@ -79,13 +80,12 @@ local function setNoClip(state)
 							noclipChanged[part] = true
 							part.CanCollide = false
 						end
-						part.CanTouch = true -- Гарантируем работу .Touched для получения урона от трубы
+						part.CanTouch = true
 					end
 				end
 			end
 		end)
 	else
-		-- Возвращаем коллизии, которые отключили сами
 		for part in pairs(noclipChanged) do
 			if part.Parent then
 				part.CanCollide = true
@@ -102,7 +102,6 @@ local function getCharParts()
 	return char, hrp, hum
 end
 
--- Ожидание появления живого персонажа (с учетом остановки)
 local function waitForRespawn()
 	while isRunning do
 		local char = player.Character
@@ -148,25 +147,23 @@ local function quickTeleport(targetPos, updateStatus)
 
 	local dest = CFrame.new(targetPos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0))
 	local startTime = tick()
-	
-	-- Удерживаем позицию и имитируем "постоянные прыжки/движения" в течение CONFIG.SPECIAL_HOLD_TIME секунд
+
 	while tick() - startTime < CONFIG.SPECIAL_HOLD_TIME do
 		if not hrp.Parent or hum.Health <= 0 then break end
-		
+
 		hrp.CFrame = dest
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		
-		-- Вызываем прыжок или микро-колебание, чтобы сервер точно зафиксировал активность
+
 		if hum.FloorMaterial ~= Enum.Material.Air then
 			hum:ChangeState(Enum.HumanoidStateType.Jumping)
 		end
-		
+
 		local timeLeft = CONFIG.SPECIAL_HOLD_TIME - (tick() - startTime)
 		if updateStatus then
 			updateStatus(string.format("Удержание позиции (%.1fс)...", timeLeft), THEME.statusWarn)
 		end
-		
+
 		task.wait(0.1)
 	end
 end
@@ -188,7 +185,6 @@ local function teleportUntilVerifiedDamage(pipe, updateStatus)
 			continue
 		end
 
-		-- Если персонаж погиб, ждем респавна и остаемся на ЭТОЙ ЖЕ трубе
 		if hum.Health <= 0 then
 			updateStatus("Смерть! Ждем респавн для " .. pipe.name, THEME.statusWarn)
 			waitForRespawn()
@@ -202,7 +198,6 @@ local function teleportUntilVerifiedDamage(pipe, updateStatus)
 		local lastHit = 0
 		local stepAngle = 0
 
-		-- Слушатель урона: срабатывает ТОЛЬКО если датчик взведен и мы реально у трубы
 		local healthConn
 		healthConn = hum.HealthChanged:Connect(function(newHealth)
 			if newHealth <= 0 then return end
@@ -213,7 +208,6 @@ local function teleportUntilVerifiedDamage(pipe, updateStatus)
 			if sensorArmed and isAtPipe and (lastHealth - newHealth) >= CONFIG.DAMAGE_EPSILON then
 				tookVerifiedDamage = true
 			else
-				-- Игнорируем ложный/остаточный урон и обновляем базу ХП
 				lastHealth = newHealth
 			end
 		end)
@@ -221,16 +215,13 @@ local function teleportUntilVerifiedDamage(pipe, updateStatus)
 		setNoClip(true)
 
 		while isRunning and not tookVerifiedDamage and hum.Health > 0 and hrp.Parent do
-			-- Проверяем, не отбросил ли нас сервер ДО следующего принудительного ТП
 			local currentDist = (hrp.Position - basePos).Magnitude
 			if currentDist > CONFIG.MAX_VALID_DIST then
-				-- Нас откатило! Сбрасываем таймер стабилизации и блокируем датчик
 				sensorArmed = false
 				stableSince = tick()
 				lastHealth = hum.Health
 				updateStatus(string.format("%s: откат! Возвращаем...", pipe.name), THEME.statusWarn)
 			else
-				-- Мы находимся у трубы: проверяем, прошло ли время стабилизации
 				if not sensorArmed then
 					local elapsed = tick() - stableSince
 					if elapsed >= CONFIG.STABILIZE_TIME then
@@ -243,7 +234,6 @@ local function teleportUntilVerifiedDamage(pipe, updateStatus)
 				end
 			end
 
-			-- Микро-колебание на месте, чтобы физика Roblox вызывала .Touched у трубы
 			stepAngle = stepAngle + 1.2
 			local jiggleOffset = Vector3.new(
 				math.cos(stepAngle) * CONFIG.JIGGLE_RADIUS,
@@ -255,7 +245,6 @@ local function teleportUntilVerifiedDamage(pipe, updateStatus)
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
 
-			-- Автоудар инструментом
 			if tick() - lastHit >= CONFIG.HIT_INTERVAL then
 				lastHit = tick()
 				local tool = equipTool()
@@ -329,7 +318,7 @@ stroke(mainFrame, THEME.stroke, 1.5)
 
 local mainLayout = Instance.new("UIListLayout")
 mainLayout.Padding = UDim.new(0, 8)
-mainLayout.SortOrder = Enum.SortOrder.LayoutOrder -- иначе порядок элементов определяется по имени
+mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
 mainLayout.Parent = mainFrame
 
 local mainPadding = Instance.new("UIPadding")
@@ -455,9 +444,22 @@ btnComm.TextSize = 12
 btnComm.Parent = quickGrid
 round(btnComm, 8)
 
+-- Новая кнопка телепорта (меняй текст "📌 Новая точка" на своё название)
+local btnNewPoint = Instance.new("TextButton")
+btnNewPoint.LayoutOrder = 5
+btnNewPoint.Size = UDim2.new(1, 0, 0, 32)
+btnNewPoint.BackgroundColor3 = THEME.btnSpecial
+btnNewPoint.BorderSizePixel = 0
+btnNewPoint.TextColor3 = Color3.new(1, 1, 1)
+btnNewPoint.Text = "📌 Новая точка"
+btnNewPoint.Font = Enum.Font.GothamBold
+btnNewPoint.TextSize = 12
+btnNewPoint.Parent = mainFrame
+round(btnNewPoint, 8)
+
 -- Список труб
 local btnSelect = Instance.new("TextButton")
-btnSelect.LayoutOrder = 5
+btnSelect.LayoutOrder = 6
 btnSelect.Size = UDim2.new(1, 0, 0, 32)
 btnSelect.BackgroundColor3 = THEME.btnAction
 btnSelect.BorderSizePixel = 0
@@ -469,7 +471,7 @@ btnSelect.Parent = mainFrame
 round(btnSelect, 8)
 
 local pipesListFrame = Instance.new("ScrollingFrame")
-pipesListFrame.LayoutOrder = 6
+pipesListFrame.LayoutOrder = 7
 pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
 pipesListFrame.BackgroundColor3 = THEME.card
 pipesListFrame.BorderSizePixel = 0
@@ -493,11 +495,45 @@ pipeListPad.PaddingLeft = UDim.new(0, 6)
 pipeListPad.PaddingRight = UDim.new(0, 6)
 pipeListPad.Parent = pipesListFrame
 
+-- Блок определения координат
+local coordFrame = Instance.new("Frame")
+coordFrame.LayoutOrder = 8
+coordFrame.Size = UDim2.new(1, 0, 0, 58)
+coordFrame.BackgroundTransparency = 1
+coordFrame.Parent = mainFrame
+
+local btnGetPos = Instance.new("TextButton")
+btnGetPos.Size = UDim2.new(1, 0, 0, 26)
+btnGetPos.BackgroundColor3 = THEME.card
+btnGetPos.BorderSizePixel = 0
+btnGetPos.TextColor3 = THEME.text
+btnGetPos.Text = "📍 Узнать мои координаты"
+btnGetPos.Font = Enum.Font.GothamBold
+btnGetPos.TextSize = 12
+btnGetPos.Parent = coordFrame
+round(btnGetPos, 6)
+stroke(btnGetPos, THEME.stroke, 1)
+
+local coordBox = Instance.new("TextBox")
+coordBox.Size = UDim2.new(1, 0, 0, 26)
+coordBox.Position = UDim2.new(0, 0, 0, 32)
+coordBox.BackgroundColor3 = THEME.card
+coordBox.BorderSizePixel = 0
+coordBox.TextColor3 = THEME.statusOk
+coordBox.PlaceholderText = "Нажми кнопку выше..."
+coordBox.Text = ""
+coordBox.Font = Enum.Font.Code
+coordBox.TextSize = 11
+coordBox.ClearTextOnFocus = false
+coordBox.TextEditable = false
+coordBox.Parent = coordFrame
+round(coordBox, 6)
+stroke(coordBox, THEME.stroke, 1)
+
 --------------------------------------------------------------------
 -- ЗАПУСК РАБОЧЕГО ПОТОКА (один за раз)
 --------------------------------------------------------------------
 local function startRun(fn)
-	-- isBusy защищает от второго параллельного цикла после быстрого Стоп -> Старт
 	if isRunning or isBusy then return end
 	isRunning = true
 	isBusy = true
@@ -536,6 +572,26 @@ end
 --------------------------------------------------------------------
 -- СОБЫТИЯ КНОПОК
 --------------------------------------------------------------------
+btnGetPos.MouseButton1Click:Connect(function()
+	local _, hrp = getCharParts()
+	if not hrp then
+		setStatus("Персонаж не найден", THEME.statusWarn)
+		return
+	end
+
+	local p = hrp.Position
+	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", p.X, p.Y, p.Z)
+	coordBox.Text = formatted
+	print("[Naramato Coords] " .. formatted)
+
+	if setclipboard then
+		pcall(setclipboard, formatted)
+		setStatus("Координаты скопированы!", THEME.statusOk)
+	else
+		setStatus("Координаты в окошке (выдели и скопируй)", THEME.statusOk)
+	end
+end)
+
 btnSelect.MouseButton1Click:Connect(function()
 	pipesListFrame.Visible = not pipesListFrame.Visible
 	btnSelect.Text = pipesListFrame.Visible and "📋 Скрыть список ▲" or "📋 Выбрать трубу (меню) ▼"
@@ -555,6 +611,14 @@ btnComm.MouseButton1Click:Connect(function()
 	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
 	quickTeleport(COMMUNIC_POS, setStatus)
 	setStatus("У Коммуникаций", THEME.statusOk)
+end)
+
+btnNewPoint.MouseButton1Click:Connect(function()
+	isRunning = false
+	setNoClip(false)
+	setStatus("ТП к новой точке...", THEME.btnSpecial)
+	quickTeleport(NEW_POINT_POS, setStatus)
+	setStatus("У новой точки", THEME.statusOk)
 end)
 
 btnStop.MouseButton1Click:Connect(function()
