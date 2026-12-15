@@ -1,4 +1,4 @@
--- Standalone LocalScript: Naramato Manager v2 (с определением координат)
+-- Standalone LocalScript: Naramato Manager v2 (со встроенным вычислителем координат)
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -21,12 +21,8 @@ local CONFIG = {
 	STREAM_TIMEOUT = 3,            -- подгрузка чанков
 	TOOL_NAME = nil,               -- nil = брать любой инструмент
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
-	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора, коммуникаций и новой точки (сек)
+	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора у генератора, коммуникаций и своей точки (сек)
 }
-
-local GENERATOR_POS = Vector3.new(-1714.53, 133.61, 3343.56)
-local COMMUNIC_POS  = Vector3.new(-2708.10, 231.62, 3462.68)
-local NEW_POINT_POS = Vector3.new(0, 0, 0) -- <-- ВСТАВЬ КООРДИНАТЫ СЮДА
 
 local PIPE_POSITIONS = {
 	{id = 1,  name = "Труба 1",  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
@@ -41,6 +37,10 @@ local PIPE_POSITIONS = {
 	{id = 10, name = "Труба 10", pos = Vector3.new(-3568.99, 93.50, 5742.89)},
 }
 
+local GENERATOR_POS = Vector3.new(-1714.53, 133.61, 3343.56)
+local COMMUNIC_POS  = Vector3.new(-2708.10, 231.62, 3462.68)
+local CUSTOM_POS    = nil -- Можешь вписать сюда постоянные координаты, например: Vector3.new(-2000, 100, 3500)
+
 local THEME = {
 	bg = Color3.fromRGB(20, 22, 28),
 	card = Color3.fromRGB(28, 31, 38),
@@ -51,6 +51,7 @@ local THEME = {
 	btnStop = Color3.fromRGB(180, 50, 50),
 	btnAction = Color3.fromRGB(48, 105, 190),
 	btnSpecial = Color3.fromRGB(80, 60, 140),
+	btnCoord = Color3.fromRGB(32, 135, 155),
 	statusOk = Color3.fromRGB(80, 215, 120),
 	statusWarn = Color3.fromRGB(255, 195, 70),
 	statusIdle = Color3.fromRGB(130, 140, 160),
@@ -60,6 +61,7 @@ local isRunning = false
 local isBusy = false
 local noclipConn = nil
 local noclipChanged = {}
+local savedCustomPos = CUSTOM_POS
 
 --------------------------------------------------------------------
 -- ФИЗИКА И ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
@@ -307,9 +309,9 @@ round(openBtn, 16)
 stroke(openBtn, THEME.stroke, 1.5)
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 290, 0, 0)
+mainFrame.Size = UDim2.new(0, 300, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 25, 0.22, 0)
+mainFrame.Position = UDim2.new(0, 25, 0.20, 0)
 mainFrame.BackgroundColor3 = THEME.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
@@ -328,7 +330,7 @@ mainPadding.PaddingLeft = UDim.new(0, 12)
 mainPadding.PaddingRight = UDim.new(0, 12)
 mainPadding.Parent = mainFrame
 
--- Шапка
+-- 1. Шапка
 local header = Instance.new("Frame")
 header.LayoutOrder = 1
 header.Size = UDim2.new(1, 0, 0, 24)
@@ -358,7 +360,7 @@ minimizeBtn.Parent = header
 round(minimizeBtn, 6)
 stroke(minimizeBtn, THEME.stroke, 1)
 
--- Статус
+-- 2. Статус
 local statusCard = Instance.new("Frame")
 statusCard.LayoutOrder = 2
 statusCard.Size = UDim2.new(1, 0, 0, 32)
@@ -384,9 +386,56 @@ local function setStatus(text, color)
 	statusText.TextColor3 = color or THEME.text
 end
 
--- Кнопки "Все трубы" / "Стоп"
+-- 3. Вычислитель координат + быстрый ТП на вычисленную точку
+local coordSection = Instance.new("Frame")
+coordSection.LayoutOrder = 3
+coordSection.Size = UDim2.new(1, 0, 0, 62)
+coordSection.BackgroundTransparency = 1
+coordSection.Parent = mainFrame
+
+local btnCalcCoords = Instance.new("TextButton")
+btnCalcCoords.Size = UDim2.new(0.64, -3, 0, 30)
+btnCalcCoords.Position = UDim2.new(0, 0, 0, 0)
+btnCalcCoords.BackgroundColor3 = THEME.btnCoord
+btnCalcCoords.BorderSizePixel = 0
+btnCalcCoords.TextColor3 = Color3.new(1, 1, 1)
+btnCalcCoords.Text = "📍 Вычислить координаты"
+btnCalcCoords.Font = Enum.Font.GothamBold
+btnCalcCoords.TextSize = 11
+btnCalcCoords.Parent = coordSection
+round(btnCalcCoords, 8)
+
+local btnTpCustom = Instance.new("TextButton")
+btnTpCustom.Size = UDim2.new(0.36, -3, 0, 30)
+btnTpCustom.Position = UDim2.new(0.64, 3, 0, 0)
+btnTpCustom.BackgroundColor3 = THEME.btnSpecial
+btnTpCustom.BorderSizePixel = 0
+btnTpCustom.TextColor3 = Color3.new(1, 1, 1)
+btnTpCustom.Text = "📌 ТП туда"
+btnTpCustom.Font = Enum.Font.GothamBold
+btnTpCustom.TextSize = 11
+btnTpCustom.Parent = coordSection
+round(btnTpCustom, 8)
+
+local coordOutput = Instance.new("TextBox")
+coordOutput.Size = UDim2.new(1, 0, 0, 26)
+coordOutput.Position = UDim2.new(0, 0, 0, 36)
+coordOutput.BackgroundColor3 = THEME.card
+coordOutput.BorderSizePixel = 0
+coordOutput.TextColor3 = THEME.statusOk
+coordOutput.PlaceholderText = "Нажми «Вычислить координаты»..."
+coordOutput.Text = savedCustomPos and string.format("Vector3.new(%.2f, %.2f, %.2f)", savedCustomPos.X, savedCustomPos.Y, savedCustomPos.Z) or ""
+coordOutput.Font = Enum.Font.Code
+coordOutput.TextSize = 11
+coordOutput.ClearTextOnFocus = false
+coordOutput.TextEditable = false
+coordOutput.Parent = coordSection
+round(coordOutput, 6)
+stroke(coordOutput, THEME.stroke, 1)
+
+-- 4. Кнопки "Все трубы" / "Стоп"
 local mainActions = Instance.new("Frame")
-mainActions.LayoutOrder = 3
+mainActions.LayoutOrder = 4
 mainActions.Size = UDim2.new(1, 0, 0, 32)
 mainActions.BackgroundTransparency = 1
 mainActions.Parent = mainFrame
@@ -414,9 +463,9 @@ btnStop.TextSize = 13
 btnStop.Parent = mainActions
 round(btnStop, 8)
 
--- Быстрые ТП: Генератор и Коммуникации
+-- 5. Быстрые ТП: Генератор и Коммуникации
 local quickGrid = Instance.new("Frame")
-quickGrid.LayoutOrder = 4
+quickGrid.LayoutOrder = 5
 quickGrid.Size = UDim2.new(1, 0, 0, 32)
 quickGrid.BackgroundTransparency = 1
 quickGrid.Parent = mainFrame
@@ -444,20 +493,7 @@ btnComm.TextSize = 12
 btnComm.Parent = quickGrid
 round(btnComm, 8)
 
--- Новая кнопка телепорта (меняй текст "📌 Новая точка" на своё название)
-local btnNewPoint = Instance.new("TextButton")
-btnNewPoint.LayoutOrder = 5
-btnNewPoint.Size = UDim2.new(1, 0, 0, 32)
-btnNewPoint.BackgroundColor3 = THEME.btnSpecial
-btnNewPoint.BorderSizePixel = 0
-btnNewPoint.TextColor3 = Color3.new(1, 1, 1)
-btnNewPoint.Text = "📌 Новая точка"
-btnNewPoint.Font = Enum.Font.GothamBold
-btnNewPoint.TextSize = 12
-btnNewPoint.Parent = mainFrame
-round(btnNewPoint, 8)
-
--- Список труб
+-- 6. Список труб
 local btnSelect = Instance.new("TextButton")
 btnSelect.LayoutOrder = 6
 btnSelect.Size = UDim2.new(1, 0, 0, 32)
@@ -494,41 +530,6 @@ pipeListPad.PaddingBottom = UDim.new(0, 6)
 pipeListPad.PaddingLeft = UDim.new(0, 6)
 pipeListPad.PaddingRight = UDim.new(0, 6)
 pipeListPad.Parent = pipesListFrame
-
--- Блок определения координат
-local coordFrame = Instance.new("Frame")
-coordFrame.LayoutOrder = 8
-coordFrame.Size = UDim2.new(1, 0, 0, 58)
-coordFrame.BackgroundTransparency = 1
-coordFrame.Parent = mainFrame
-
-local btnGetPos = Instance.new("TextButton")
-btnGetPos.Size = UDim2.new(1, 0, 0, 26)
-btnGetPos.BackgroundColor3 = THEME.card
-btnGetPos.BorderSizePixel = 0
-btnGetPos.TextColor3 = THEME.text
-btnGetPos.Text = "📍 Узнать мои координаты"
-btnGetPos.Font = Enum.Font.GothamBold
-btnGetPos.TextSize = 12
-btnGetPos.Parent = coordFrame
-round(btnGetPos, 6)
-stroke(btnGetPos, THEME.stroke, 1)
-
-local coordBox = Instance.new("TextBox")
-coordBox.Size = UDim2.new(1, 0, 0, 26)
-coordBox.Position = UDim2.new(0, 0, 0, 32)
-coordBox.BackgroundColor3 = THEME.card
-coordBox.BorderSizePixel = 0
-coordBox.TextColor3 = THEME.statusOk
-coordBox.PlaceholderText = "Нажми кнопку выше..."
-coordBox.Text = ""
-coordBox.Font = Enum.Font.Code
-coordBox.TextSize = 11
-coordBox.ClearTextOnFocus = false
-coordBox.TextEditable = false
-coordBox.Parent = coordFrame
-round(coordBox, 6)
-stroke(coordBox, THEME.stroke, 1)
 
 --------------------------------------------------------------------
 -- ЗАПУСК РАБОЧЕГО ПОТОКА (один за раз)
@@ -572,24 +573,38 @@ end
 --------------------------------------------------------------------
 -- СОБЫТИЯ КНОПОК
 --------------------------------------------------------------------
-btnGetPos.MouseButton1Click:Connect(function()
-	local _, hrp = getCharParts()
+btnCalcCoords.MouseButton1Click:Connect(function()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hrp then
-		setStatus("Персонаж не найден", THEME.statusWarn)
+		setStatus("Персонаж не найден!", THEME.statusWarn)
 		return
 	end
 
-	local p = hrp.Position
-	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", p.X, p.Y, p.Z)
-	coordBox.Text = formatted
+	local pos = hrp.Position
+	savedCustomPos = pos
+	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z)
+	coordOutput.Text = formatted
 	print("[Naramato Coords] " .. formatted)
 
-	if setclipboard then
+	if typeof(setclipboard) == "function" then
 		pcall(setclipboard, formatted)
-		setStatus("Координаты скопированы!", THEME.statusOk)
+		setStatus("Координаты вычислены и скопированы!", THEME.statusOk)
 	else
-		setStatus("Координаты в окошке (выдели и скопируй)", THEME.statusOk)
+		setStatus("Координаты вычислены!", THEME.statusOk)
 	end
+end)
+
+btnTpCustom.MouseButton1Click:Connect(function()
+	if not savedCustomPos then
+		setStatus("Сначала нажми «Вычислить координаты»!", THEME.statusWarn)
+		return
+	end
+	isRunning = false
+	setNoClip(false)
+	setStatus("ТП к вычисленной точке...", THEME.btnSpecial)
+	quickTeleport(savedCustomPos, setStatus)
+	setStatus("На вычисленной точке", THEME.statusOk)
 end)
 
 btnSelect.MouseButton1Click:Connect(function()
@@ -611,14 +626,6 @@ btnComm.MouseButton1Click:Connect(function()
 	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
 	quickTeleport(COMMUNIC_POS, setStatus)
 	setStatus("У Коммуникаций", THEME.statusOk)
-end)
-
-btnNewPoint.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("ТП к новой точке...", THEME.btnSpecial)
-	quickTeleport(NEW_POINT_POS, setStatus)
-	setStatus("У новой точки", THEME.statusOk)
 end)
 
 btnStop.MouseButton1Click:Connect(function()
