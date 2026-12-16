@@ -1,4 +1,26 @@
--- Standalone LocalScript: Naramato Manager v2 (2-шаговый переход к люку + вычислитель координат)
+Поднял высоту точек и переделал логику `quickTeleport` под телепорт **вместе с машиной**:
+
+* **Точка A:** `Y = 170.09` (+8 от исходной)
+
+
+* **Точка B:** `Y = 159.92` (+8 от исходной)
+
+
+* **Точка C:** `Y = 175.43` (+8 от исходной)
+
+
+* **Мост (`BRIDGE_POS`):** `Y = 118.86` (+6 от исходной — чтобы не задевать потолок тоннеля)
+
+
+
+**Что ещё исправлено, чтобы машина не взрывалась:**
+
+* Если персонаж сидит в транспорте, телепортируется вся модель машины через `PivotTo` (с сохранением её поворота), а не один только `HumanoidRootPart`.
+* У всех деталей машины обнуляется скорость (`AssemblyLinearVelocity` / `AssemblyAngularVelocity`), и во время удержания отключён принудительный прыжок (чтобы не выкидывало из сиденья).
+* В `CONFIG` добавлен параметр `VEHICLE_EXTRA_HEIGHT = 2` — если машина всё равно будет задевать землю или потолок, просто подкрути это число.
+
+```lua
+-- Standalone LocalScript: Naramato Manager v3.1 (Телепорт с машиной + поднятые координаты)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -24,7 +46,8 @@ print("[Naramato] Старт скрипта...")
 -- НАСТРОЙКИ И КООРДИНАТЫ
 --------------------------------------------------------------------
 local CONFIG = {
-	TELEPORT_HEIGHT_OFFSET = 0.5,  -- смещение по высоте у трубы
+	TELEPORT_HEIGHT_OFFSET = 0.5,  -- смещение по высоте пешком / у трубы
+	VEHICLE_EXTRA_HEIGHT = 2.0,    -- доп. запас по высоте, если сидишь в машине (можно увеличить при необходимости)
 	TP_LOOP_INTERVAL = 0.04,       -- частота удержания позиции (сек)
 	STABILIZE_TIME = 0.8,          -- сколько сек нужно простоять у новой трубы без отката до включения датчика
 	MAX_VALID_DIST = 4.5,          -- макс. радиус от трубы, внутри которого урон считается валидным
@@ -53,8 +76,14 @@ local PIPE_POSITIONS = {
 
 local GENERATOR_POS   = Vector3.new(-1714.53, 133.61, 3343.56)
 local COMMUNIC_POS    = Vector3.new(-2708.10, 231.62, 3462.68)
-local BRIDGE_POS      = nil -- <-- Вставь сюда координаты моста, когда вычислишь их кнопкой
+local BRIDGE_POS      = Vector3.new(-542.85, 118.86, 3561.20) -- поднято на +6 по Y
 local INNER_HATCH_POS = Vector3.new(-4199.15, 83.73, 3998.44)
+
+local RAID_POINTS = {
+	{name = "Точка A", pos = Vector3.new(-1174.84, 170.09, 204.05)}, -- поднято на +8 по Y
+	{name = "Точка B", pos = Vector3.new(-843.49, 159.92, 203.11)},  -- поднято на +8 по Y
+	{name = "Точка C", pos = Vector3.new(-518.74, 175.43, 230.00)},  -- поднято на +8 по Y
+}
 
 local THEME = {
 	bg = Color3.fromRGB(20, 22, 28),
@@ -66,6 +95,7 @@ local THEME = {
 	btnStop = Color3.fromRGB(180, 50, 50),
 	btnAction = Color3.fromRGB(48, 105, 190),
 	btnSpecial = Color3.fromRGB(80, 60, 140),
+	btnRaid = Color3.fromRGB(165, 85, 35),
 	btnCoord = Color3.fromRGB(32, 135, 155),
 	statusOk = Color3.fromRGB(80, 215, 120),
 	statusWarn = Color3.fromRGB(255, 195, 70),
@@ -74,6 +104,7 @@ local THEME = {
 
 local isRunning = false
 local isBusy = false
+local tpToken = 0
 local noclipConn = nil
 local noclipChanged = {}
 local savedBridgePos = BRIDGE_POS
@@ -112,11 +143,59 @@ local function setNoClip(state)
 	end
 end
 
+local function cancelTeleports()
+	tpToken += 1
+	isRunning = false
+	setNoClip(false)
+end
+
 local function getCharParts()
 	local char = player.Character or player.CharacterAdded:Wait()
 	local hrp = char:WaitForChild("HumanoidRootPart", 10)
 	local hum = char:WaitForChild("Humanoid", 10)
 	return char, hrp, hum
+end
+
+local function getSeatedVehicle(hum)
+	local seat = hum and hum.SeatPart
+	if not seat then return nil end
+
+	local char = player.Character
+	local connected = seat:GetConnectedParts(true)
+	local vehicleParts = {}
+	for _, part in ipairs(connected) do
+		if not (char and part:IsDescendantOf(char)) then
+			table.insert(vehicleParts, part)
+		end
+	end
+
+	local current = seat.Parent
+	while current and current ~= workspace do
+		if current:IsA("Model") and current ~= char then
+			local allInside = true
+			for _, part in ipairs(vehicleParts) do
+				if not part:IsDescendantOf(current) then
+					allInside = false
+					break
+				end
+			end
+			if allInside then
+				return current
+			end
+		end
+		current = current.Parent
+	end
+
+	return seat:FindFirstAncestorOfClass("Model")
+end
+
+local function stopVehicleMotion(vehicle)
+	for _, part in ipairs(vehicle:GetDescendants()) do
+		if part:IsA("BasePart") and not part.Anchored then
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
 end
 
 local function waitForRespawn()
@@ -155,25 +234,38 @@ local function equipTool()
 end
 
 local function quickTeleport(targetPos, updateStatus)
+	tpToken += 1
+	local myToken = tpToken
+
 	local _, hrp, hum = getCharParts()
-	if not hrp or not hum or hum.Health <= 0 then return end
+	if not hrp or not hum or hum.Health <= 0 then return false end
 
 	pcall(function()
 		player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
 	end)
 
-	local dest = CFrame.new(targetPos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0))
 	local startTime = tick()
 
 	while tick() - startTime < CONFIG.SPECIAL_HOLD_TIME do
-		if not hrp.Parent or hum.Health <= 0 then break end
+		if tpToken ~= myToken then return false end
+		if not hrp.Parent or hum.Health <= 0 then return false end
 
-		hrp.CFrame = dest
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.AssemblyAngularVelocity = Vector3.zero
+		local vehicle = getSeatedVehicle(hum)
+		local yOffset = vehicle and CONFIG.VEHICLE_EXTRA_HEIGHT or CONFIG.TELEPORT_HEIGHT_OFFSET
+		local targetVec = targetPos + Vector3.new(0, yOffset, 0)
 
-		if hum.FloorMaterial ~= Enum.Material.Air then
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		if vehicle then
+			local delta = targetVec - hrp.Position
+			vehicle:PivotTo(vehicle:GetPivot() + delta)
+			stopVehicleMotion(vehicle)
+		else
+			hrp.CFrame = CFrame.new(targetVec)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if hum.FloorMaterial ~= Enum.Material.Air then
+				hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
 		end
 
 		local timeLeft = CONFIG.SPECIAL_HOLD_TIME - (tick() - startTime)
@@ -181,8 +273,10 @@ local function quickTeleport(targetPos, updateStatus)
 			updateStatus(string.format("Удержание позиции (%.1fс)...", timeLeft), THEME.statusWarn)
 		end
 
-		task.wait(0.1)
+		task.wait(0.05)
 	end
+
+	return tpToken == myToken
 end
 
 --------------------------------------------------------------------
@@ -328,7 +422,7 @@ stroke(openBtn, THEME.stroke, 1.5)
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = UDim2.new(0, 300, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 25, 0.18, 0)
+mainFrame.Position = UDim2.new(0, 25, 0.14, 0)
 mainFrame.BackgroundColor3 = THEME.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
@@ -401,6 +495,17 @@ statusText.Parent = statusCard
 local function setStatus(text, color)
 	statusText.Text = text
 	statusText.TextColor3 = color or THEME.text
+end
+
+local function runQuickTP(targetPos, startMsg, doneMsg, accentColor)
+	cancelTeleports()
+	setStatus(startMsg, accentColor or THEME.btnSpecial)
+	task.spawn(function()
+		local completed = quickTeleport(targetPos, setStatus)
+		if completed then
+			setStatus(doneMsg, THEME.statusOk)
+		end
+	end)
 end
 
 -- 3. Определение координат для моста
@@ -528,9 +633,69 @@ btnInnerHatch.TextSize = 12
 btnInnerHatch.Parent = hatchGrid
 round(btnInnerHatch, 8)
 
--- 7. Список труб
+-- 7. Рейд база (раскрывающееся меню с точками A, B, C)
+local btnRaid = Instance.new("TextButton")
+btnRaid.LayoutOrder = 7
+btnRaid.Size = UDim2.new(1, 0, 0, 32)
+btnRaid.BackgroundColor3 = THEME.btnRaid
+btnRaid.BorderSizePixel = 0
+btnRaid.TextColor3 = Color3.new(1, 1, 1)
+btnRaid.Text = "⚔️ Рейд база ▼"
+btnRaid.Font = Enum.Font.GothamBold
+btnRaid.TextSize = 12
+btnRaid.Parent = mainFrame
+round(btnRaid, 8)
+
+local raidMenuFrame = Instance.new("Frame")
+raidMenuFrame.LayoutOrder = 8
+raidMenuFrame.Size = UDim2.new(1, 0, 0, 44)
+raidMenuFrame.BackgroundColor3 = THEME.card
+raidMenuFrame.BorderSizePixel = 0
+raidMenuFrame.Visible = false
+raidMenuFrame.Parent = mainFrame
+round(raidMenuFrame, 8)
+stroke(raidMenuFrame, THEME.stroke, 1)
+
+local raidPad = Instance.new("UIPadding")
+raidPad.PaddingTop = UDim.new(0, 6)
+raidPad.PaddingBottom = UDim.new(0, 6)
+raidPad.PaddingLeft = UDim.new(0, 6)
+raidPad.PaddingRight = UDim.new(0, 6)
+raidPad.Parent = raidMenuFrame
+
+local raidLayout = Instance.new("UIListLayout")
+raidLayout.FillDirection = Enum.FillDirection.Horizontal
+raidLayout.Padding = UDim.new(0, 6)
+raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
+raidLayout.Parent = raidMenuFrame
+
+for index, point in ipairs(RAID_POINTS) do
+	local rBtn = Instance.new("TextButton")
+	rBtn.LayoutOrder = index
+	rBtn.Size = UDim2.new(1 / 3, -4, 1, 0)
+	rBtn.BackgroundColor3 = THEME.bg
+	rBtn.BorderSizePixel = 0
+	rBtn.TextColor3 = THEME.text
+	rBtn.Text = point.name
+	rBtn.Font = Enum.Font.GothamBold
+	rBtn.TextSize = 12
+	rBtn.Parent = raidMenuFrame
+	round(rBtn, 6)
+	stroke(rBtn, THEME.stroke, 1)
+
+	rBtn.MouseButton1Click:Connect(function()
+		runQuickTP(
+			point.pos,
+			"Рейд база: ТП на " .. point.name .. "...",
+			"Рейд база: на " .. point.name,
+			THEME.btnRaid
+		)
+	end)
+end
+
+-- 8. Список труб
 local btnSelect = Instance.new("TextButton")
-btnSelect.LayoutOrder = 7
+btnSelect.LayoutOrder = 9
 btnSelect.Size = UDim2.new(1, 0, 0, 32)
 btnSelect.BackgroundColor3 = THEME.btnAction
 btnSelect.BorderSizePixel = 0
@@ -542,7 +707,7 @@ btnSelect.Parent = mainFrame
 round(btnSelect, 8)
 
 local pipesListFrame = Instance.new("ScrollingFrame")
-pipesListFrame.LayoutOrder = 8
+pipesListFrame.LayoutOrder = 10
 pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
 pipesListFrame.BackgroundColor3 = THEME.card
 pipesListFrame.BorderSizePixel = 0
@@ -571,6 +736,7 @@ pipeListPad.Parent = pipesListFrame
 --------------------------------------------------------------------
 local function startRun(fn)
 	if isRunning or isBusy then return end
+	tpToken += 1
 	isRunning = true
 	isBusy = true
 
@@ -621,7 +787,7 @@ btnCalcCoords.MouseButton1Click:Connect(function()
 		return
 	end
 
-	local pos = hrp.Position
+	local pos = hrp.Position + Vector3.new(0, 6, 0)
 	savedBridgePos = pos
 	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z)
 	coordOutput.Text = formatted
@@ -629,9 +795,9 @@ btnCalcCoords.MouseButton1Click:Connect(function()
 
 	if typeof(setclipboard) == "function" then
 		pcall(setclipboard, formatted)
-		setStatus("Координаты моста скопированы!", THEME.statusOk)
+		setStatus("Координаты (+6 Y) скопированы!", THEME.statusOk)
 	else
-		setStatus("Координаты моста сохранены!", THEME.statusOk)
+		setStatus("Координаты (+6 Y) сохранены!", THEME.statusOk)
 	end
 end)
 
@@ -640,19 +806,16 @@ btnBridge.MouseButton1Click:Connect(function()
 		setStatus("Сначала вычисли координаты моста!", THEME.statusWarn)
 		return
 	end
-	isRunning = false
-	setNoClip(false)
-	setStatus("Шаг 1: ТП на мост...", THEME.btnSpecial)
-	quickTeleport(savedBridgePos, setStatus)
-	setStatus("На мосту (жми 2. Люк)", THEME.statusOk)
+	runQuickTP(savedBridgePos, "Шаг 1: ТП на мост...", "На мосту (жми 2. Люк)")
 end)
 
 btnInnerHatch.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("Шаг 2: ТП во внутренний люк...", THEME.btnSpecial)
-	quickTeleport(INNER_HATCH_POS, setStatus)
-	setStatus("У внутреннего люка", THEME.statusOk)
+	runQuickTP(INNER_HATCH_POS, "Шаг 2: ТП во внутренний люк...", "У внутреннего люка")
+end)
+
+btnRaid.MouseButton1Click:Connect(function()
+	raidMenuFrame.Visible = not raidMenuFrame.Visible
+	btnRaid.Text = raidMenuFrame.Visible and "⚔️ Рейд база ▲" or "⚔️ Рейд база ▼"
 end)
 
 btnSelect.MouseButton1Click:Connect(function()
@@ -661,24 +824,15 @@ btnSelect.MouseButton1Click:Connect(function()
 end)
 
 btnGen.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("ТП к Генератору...", THEME.btnSpecial)
-	quickTeleport(GENERATOR_POS, setStatus)
-	setStatus("У Генератора", THEME.statusOk)
+	runQuickTP(GENERATOR_POS, "ТП к Генератору...", "У Генератора")
 end)
 
 btnComm.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
-	quickTeleport(COMMUNIC_POS, setStatus)
-	setStatus("У Коммуникаций", THEME.statusOk)
+	runQuickTP(COMMUNIC_POS, "ТП к Коммуникациям...", "У Коммуникаций")
 end)
 
 btnStop.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
+	cancelTeleports()
 	setStatus("Остановлено", THEME.statusIdle)
 end)
 
@@ -709,3 +863,5 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		toggleUI(not mainFrame.Visible)
 	end
 end)
+
+```
