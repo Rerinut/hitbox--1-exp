@@ -1,9 +1,6 @@
-
-
-
+Убрал все комментарии, статус-подсказки, эмодзи и блок вычисления координат — оставил только саму рабочую логику, трубы, генератор, коммуникацию, 1. Мост, 2. Люк и раскрывающееся меню «Рейд база» (точки A/B/C и мост уже с поднятой высотой).
 
 ```lua
--- Standalone LocalScript: Naramato Manager v2 (2-шаговый переход к люку + Рейд база + вычислитель координат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -19,85 +16,57 @@ while not player do
 end
 
 local playerGui = player:WaitForChild("PlayerGui", 15)
-if not playerGui then
-	warn("[Naramato] PlayerGui не найден!")
-	return
-end
-print("[Naramato] Старт скрипта...")
+if not playerGui then return end
 
---------------------------------------------------------------------
--- НАСТРОЙКИ И КООРДИНАТЫ
---------------------------------------------------------------------
 local CONFIG = {
-	TELEPORT_HEIGHT_OFFSET = 0.5,  -- смещение по высоте у трубы
-	TP_LOOP_INTERVAL = 0.04,       -- частота удержания позиции (сек)
-	STABILIZE_TIME = 0.8,          -- сколько сек нужно простоять у новой трубы без отката до включения датчика
-	MAX_VALID_DIST = 4.5,          -- макс. радиус от трубы, внутри которого урон считается валидным
-	JIGGLE_RADIUS = 0.25,          -- микро-смещение для срабатывания серверного .Touched трубы
-	HIT_INTERVAL = 0.35,           -- интервал ударов инструментом (сек)
-	DAMAGE_EPSILON = 0.1,          -- минимальный урон для срабатывания датчика
-	BETWEEN_PIPES_PAUSE = 0.4,     -- пауза после урона перед следующей трубой
-	STREAM_TIMEOUT = 3,            -- подгрузка чанков
-	TOOL_NAME = nil,               -- nil = брать любой инструмент
+	TELEPORT_HEIGHT_OFFSET = 0.5,
+	TP_LOOP_INTERVAL = 0.04,
+	STABILIZE_TIME = 0.8,
+	MAX_VALID_DIST = 4.5,
+	JIGGLE_RADIUS = 0.25,
+	HIT_INTERVAL = 0.35,
+	DAMAGE_EPSILON = 0.1,
+	BETWEEN_PIPES_PAUSE = 0.4,
+	STREAM_TIMEOUT = 3,
+	TOOL_NAME = nil,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
-	SPECIAL_HOLD_TIME = 5.0,       -- Время удержания/повтора на точках (сек)
+	SPECIAL_HOLD_TIME = 5.0,
 }
 
-local PIPE_POSITIONS = {
-	{id = 1,  name = "Труба 1",  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
-	{id = 2,  name = "Труба 2",  pos = Vector3.new(-3960.26, 106.50, 5281.30)},
-	{id = 3,  name = "Труба 3",  pos = Vector3.new(-3671.71, 93.50, 5389.35)},
-	{id = 4,  name = "Труба 4",  pos = Vector3.new(-3616.63, 93.50, 5278.25)},
-	{id = 5,  name = "Труба 5",  pos = Vector3.new(-3419.04, 93.50, 5230.96)},
-	{id = 6,  name = "Труба 6",  pos = Vector3.new(-3470.64, 93.50, 5412.19)},
-	{id = 7,  name = "Труба 7",  pos = Vector3.new(-3425.63, 95.00, 5463.00)},
-	{id = 8,  name = "Труба 8",  pos = Vector3.new(-3527.75, 93.50, 5588.77)},
-	{id = 9,  name = "Труба 9",  pos = Vector3.new(-3464.73, 110.50, 5665.48)},
-	{id = 10, name = "Труба 10", pos = Vector3.new(-3568.99, 93.50, 5742.89)},
+local PIPES = {
+	{id = 1,  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
+	{id = 2,  pos = Vector3.new(-3960.26, 106.50, 5281.30)},
+	{id = 3,  pos = Vector3.new(-3671.71, 93.50, 5389.35)},
+	{id = 4,  pos = Vector3.new(-3616.63, 93.50, 5278.25)},
+	{id = 5,  pos = Vector3.new(-3419.04, 93.50, 5230.96)},
+	{id = 6,  pos = Vector3.new(-3470.64, 93.50, 5412.19)},
+	{id = 7,  pos = Vector3.new(-3425.63, 95.00, 5463.00)},
+	{id = 8,  pos = Vector3.new(-3527.75, 93.50, 5588.77)},
+	{id = 9,  pos = Vector3.new(-3464.73, 110.50, 5665.48)},
+	{id = 10, pos = Vector3.new(-3568.99, 93.50, 5742.89)},
 }
 
-local GENERATOR_POS   = Vector3.new(-1714.53, 133.61, 3343.56)
-local COMMUNIC_POS    = Vector3.new(-2708.10, 231.62, 3462.68)
-local BRIDGE_POS      = Vector3.new(-542.85, 118.86, 3561.20)
-local INNER_HATCH_POS = Vector3.new(-4199.15, 83.73, 3998.44)
+local GEN_POS    = Vector3.new(-1714.53, 133.61, 3343.56)
+local COMM_POS   = Vector3.new(-2708.10, 231.62, 3462.68)
+local BRIDGE_POS = Vector3.new(-542.85, 118.86, 3561.20)
+local HATCH_POS  = Vector3.new(-4199.15, 83.73, 3998.44)
 
-local RAID_POSITIONS = {
+local RAID_POINTS = {
 	{name = "Точка A", pos = Vector3.new(-1174.84, 170.09, 204.05)},
 	{name = "Точка B", pos = Vector3.new(-843.49, 159.92, 203.11)},
 	{name = "Точка C", pos = Vector3.new(-518.74, 175.43, 230.00)},
-}
-
-local THEME = {
-	bg = Color3.fromRGB(20, 22, 28),
-	card = Color3.fromRGB(28, 31, 38),
-	stroke = Color3.fromRGB(45, 50, 62),
-	text = Color3.fromRGB(240, 242, 245),
-	subtext = Color3.fromRGB(150, 155, 170),
-	btnStart = Color3.fromRGB(38, 140, 75),
-	btnStop = Color3.fromRGB(180, 50, 50),
-	btnAction = Color3.fromRGB(48, 105, 190),
-	btnSpecial = Color3.fromRGB(80, 60, 140),
-	btnCoord = Color3.fromRGB(32, 135, 155),
-	statusOk = Color3.fromRGB(80, 215, 120),
-	statusWarn = Color3.fromRGB(255, 195, 70),
-	statusIdle = Color3.fromRGB(130, 140, 160),
 }
 
 local isRunning = false
 local isBusy = false
 local noclipConn = nil
 local noclipChanged = {}
-local savedBridgePos = BRIDGE_POS
 
---------------------------------------------------------------------
--- ФИЗИКА И ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
---------------------------------------------------------------------
 local function setNoClip(state)
 	if noclipConn then
 		noclipConn:Disconnect()
 		noclipConn = nil
 	end
-
 	if state then
 		noclipConn = RunService.Stepped:Connect(function()
 			local char = player.Character
@@ -148,16 +117,9 @@ local function equipTool()
 	if not char then return nil end
 	local tool = char:FindFirstChildOfClass("Tool")
 	if tool then return tool end
-
 	local backpack = player:FindFirstChild("Backpack")
 	if not backpack then return nil end
-
-	if CONFIG.TOOL_NAME then
-		tool = backpack:FindFirstChild(CONFIG.TOOL_NAME)
-	else
-		tool = backpack:FindFirstChildOfClass("Tool")
-	end
-
+	tool = CONFIG.TOOL_NAME and backpack:FindFirstChild(CONFIG.TOOL_NAME) or backpack:FindFirstChildOfClass("Tool")
 	if tool then
 		tool.Parent = char
 		return tool
@@ -165,139 +127,91 @@ local function equipTool()
 	return nil
 end
 
-local function quickTeleport(targetPos, updateStatus)
+local function quickTeleport(targetPos)
 	local _, hrp, hum = getCharParts()
 	if not hrp or not hum or hum.Health <= 0 then return end
-
 	pcall(function()
 		player:RequestStreamAroundAsync(targetPos, CONFIG.STREAM_TIMEOUT)
 	end)
-
 	local dest = CFrame.new(targetPos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0))
 	local startTime = tick()
-
 	while tick() - startTime < CONFIG.SPECIAL_HOLD_TIME do
 		if not hrp.Parent or hum.Health <= 0 then break end
-
 		hrp.CFrame = dest
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-
-		if hum.FloorMaterial ~= Enum.Material.Air then
+		if not hum.SeatPart and hum.FloorMaterial ~= Enum.Material.Air then
 			hum:ChangeState(Enum.HumanoidStateType.Jumping)
 		end
-
-		local timeLeft = CONFIG.SPECIAL_HOLD_TIME - (tick() - startTime)
-		if updateStatus then
-			updateStatus(string.format("Удержание позиции (%.1fс)...", timeLeft), THEME.statusWarn)
-		end
-
 		task.wait(0.1)
 	end
 end
 
---------------------------------------------------------------------
--- СТРОГИЙ ЗАХВАТ ТРУБЫ ДО ПОДТВЕРЖДЕННОГО УРОНА
---------------------------------------------------------------------
-local function teleportUntilVerifiedDamage(pipe, updateStatus)
+local function teleportUntilVerifiedDamage(pipe)
 	pcall(function()
 		player:RequestStreamAroundAsync(pipe.pos, CONFIG.STREAM_TIMEOUT)
 	end)
-
 	local basePos = pipe.pos + Vector3.new(0, CONFIG.TELEPORT_HEIGHT_OFFSET, 0)
-
 	while isRunning do
 		local _, hrp, hum = getCharParts()
 		if not hrp or not hum then
 			task.wait(0.2)
-			continue
-		end
-
-		if hum.Health <= 0 then
-			updateStatus("Смерть! Ждем респавн для " .. pipe.name, THEME.statusWarn)
+		elseif hum.Health <= 0 then
 			waitForRespawn()
-			continue
-		end
+		else
+			local tookDamage = false
+			local sensorArmed = false
+			local stableSince = tick()
+			local lastHealth = hum.Health
+			local lastHit = 0
+			local stepAngle = 0
 
-		local tookVerifiedDamage = false
-		local sensorArmed = false
-		local stableSince = tick()
-		local lastHealth = hum.Health
-		local lastHit = 0
-		local stepAngle = 0
-
-		local healthConn
-		healthConn = hum.HealthChanged:Connect(function(newHealth)
-			if newHealth <= 0 then return end
-
-			local distToPipe = (hrp.Position - basePos).Magnitude
-			local isAtPipe = distToPipe <= CONFIG.MAX_VALID_DIST
-
-			if sensorArmed and isAtPipe and (lastHealth - newHealth) >= CONFIG.DAMAGE_EPSILON then
-				tookVerifiedDamage = true
-			else
-				lastHealth = newHealth
-			end
-		end)
-
-		setNoClip(true)
-
-		while isRunning and not tookVerifiedDamage and hum.Health > 0 and hrp.Parent do
-			local currentDist = (hrp.Position - basePos).Magnitude
-			if currentDist > CONFIG.MAX_VALID_DIST then
-				sensorArmed = false
-				stableSince = tick()
-				lastHealth = hum.Health
-				updateStatus(string.format("%s: откат! Возвращаем...", pipe.name), THEME.statusWarn)
-			else
-				if not sensorArmed then
-					local elapsed = tick() - stableSince
-					if elapsed >= CONFIG.STABILIZE_TIME then
-						sensorArmed = true
-						lastHealth = hum.Health
-						updateStatus(string.format("%s: датчик активен, ждем урон", pipe.name), THEME.statusOk)
-					else
-						updateStatus(string.format("%s: закрепление (%.1fс)...", pipe.name, CONFIG.STABILIZE_TIME - elapsed), THEME.btnAction)
-					end
+			local healthConn = hum.HealthChanged:Connect(function(newHealth)
+				if newHealth <= 0 then return end
+				local dist = (hrp.Position - basePos).Magnitude
+				if sensorArmed and dist <= CONFIG.MAX_VALID_DIST and (lastHealth - newHealth) >= CONFIG.DAMAGE_EPSILON then
+					tookDamage = true
+				else
+					lastHealth = newHealth
 				end
+			end)
+
+			setNoClip(true)
+			while isRunning and not tookDamage and hum.Health > 0 and hrp.Parent do
+				if (hrp.Position - basePos).Magnitude > CONFIG.MAX_VALID_DIST then
+					sensorArmed = false
+					stableSince = tick()
+					lastHealth = hum.Health
+				elseif not sensorArmed and (tick() - stableSince) >= CONFIG.STABILIZE_TIME then
+					sensorArmed = true
+					lastHealth = hum.Health
+				end
+
+				stepAngle = stepAngle + 1.2
+				local jiggle = Vector3.new(math.cos(stepAngle) * CONFIG.JIGGLE_RADIUS, 0, math.sin(stepAngle) * CONFIG.JIGGLE_RADIUS)
+				hrp.CFrame = CFrame.new(basePos + jiggle)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+
+				if tick() - lastHit >= CONFIG.HIT_INTERVAL then
+					lastHit = tick()
+					local tool = equipTool()
+					if tool then tool:Activate() end
+				end
+				task.wait(CONFIG.TP_LOOP_INTERVAL)
 			end
 
-			stepAngle = stepAngle + 1.2
-			local jiggleOffset = Vector3.new(
-				math.cos(stepAngle) * CONFIG.JIGGLE_RADIUS,
-				0,
-				math.sin(stepAngle) * CONFIG.JIGGLE_RADIUS
-			)
-
-			hrp.CFrame = CFrame.new(basePos + jiggleOffset)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-
-			if tick() - lastHit >= CONFIG.HIT_INTERVAL then
-				lastHit = tick()
-				local tool = equipTool()
-				if tool then tool:Activate() end
+			healthConn:Disconnect()
+			setNoClip(false)
+			if tookDamage then
+				task.wait(CONFIG.BETWEEN_PIPES_PAUSE)
+				return true
 			end
-
-			task.wait(CONFIG.TP_LOOP_INTERVAL)
-		end
-
-		healthConn:Disconnect()
-		setNoClip(false)
-
-		if tookVerifiedDamage then
-			updateStatus(string.format("Урон от %s подтвержден!", pipe.name), THEME.statusOk)
-			task.wait(CONFIG.BETWEEN_PIPES_PAUSE)
-			return true
 		end
 	end
-
 	return false
 end
 
---------------------------------------------------------------------
--- ИНТЕРФЕЙС
---------------------------------------------------------------------
 local oldGui = playerGui:FindFirstChild("PipeNavigatorGui")
 if oldGui then oldGui:Destroy() end
 
@@ -314,457 +228,186 @@ local function round(obj, r)
 	c.Parent = obj
 end
 
-local function stroke(obj, color, thickness)
-	local s = Instance.new("UIStroke")
-	s.Color = color or THEME.stroke
-	s.Thickness = thickness or 1
-	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	s.Parent = obj
+local function makeBtn(parent, text, size, pos, color, order)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	if pos then b.Position = pos end
+	if order then b.LayoutOrder = order end
+	b.BackgroundColor3 = color
+	b.BorderSizePixel = 0
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Text = text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.Parent = parent
+	round(b, 8)
+	return b
 end
 
-local openBtn = Instance.new("TextButton")
-openBtn.Size = UDim2.new(0, 85, 0, 32)
-openBtn.Position = UDim2.new(0, 20, 0.45, 0)
-openBtn.BackgroundColor3 = THEME.bg
-openBtn.BorderSizePixel = 0
-openBtn.TextColor3 = THEME.text
-openBtn.Text = "⚡ Меню"
-openBtn.Font = Enum.Font.GothamBold
-openBtn.TextSize = 13
+local function makeRow(parent, order)
+	local f = Instance.new("Frame")
+	f.LayoutOrder = order
+	f.Size = UDim2.new(1, 0, 0, 32)
+	f.BackgroundTransparency = 1
+	f.Parent = parent
+	return f
+end
+
+local openBtn = makeBtn(screenGui, "Меню", UDim2.new(0, 75, 0, 30), UDim2.new(0, 20, 0.45, 0), Color3.fromRGB(20, 22, 28))
 openBtn.Visible = false
-openBtn.Parent = screenGui
-round(openBtn, 16)
-stroke(openBtn, THEME.stroke, 1.5)
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 300, 0, 0)
+mainFrame.Size = UDim2.new(0, 260, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
 mainFrame.Position = UDim2.new(0, 25, 0.18, 0)
-mainFrame.BackgroundColor3 = THEME.bg
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
-round(mainFrame, 12)
-stroke(mainFrame, THEME.stroke, 1.5)
+round(mainFrame, 10)
 
 local mainLayout = Instance.new("UIListLayout")
-mainLayout.Padding = UDim.new(0, 8)
+mainLayout.Padding = UDim.new(0, 6)
 mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
 mainLayout.Parent = mainFrame
 
-local mainPadding = Instance.new("UIPadding")
-mainPadding.PaddingTop = UDim.new(0, 12)
-mainPadding.PaddingBottom = UDim.new(0, 12)
-mainPadding.PaddingLeft = UDim.new(0, 12)
-mainPadding.PaddingRight = UDim.new(0, 12)
-mainPadding.Parent = mainFrame
+local mainPad = Instance.new("UIPadding")
+mainPad.PaddingTop = UDim.new(0, 10)
+mainPad.PaddingBottom = UDim.new(0, 10)
+mainPad.PaddingLeft = UDim.new(0, 10)
+mainPad.PaddingRight = UDim.new(0, 10)
+mainPad.Parent = mainFrame
 
--- 1. Шапка
-local header = Instance.new("Frame")
-header.LayoutOrder = 1
+local header = makeRow(mainFrame, 1)
 header.Size = UDim2.new(1, 0, 0, 24)
-header.BackgroundTransparency = 1
-header.Parent = mainFrame
-
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -30, 1, 0)
+title.Size = UDim2.new(1, -28, 1, 0)
 title.BackgroundTransparency = 1
-title.TextColor3 = THEME.text
-title.Text = "⚡ Naramato Manager"
+title.TextColor3 = Color3.fromRGB(240, 242, 245)
+title.Text = "Naramato Manager"
 title.Font = Enum.Font.GothamBold
 title.TextSize = 14
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = header
+local minBtn = makeBtn(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), Color3.fromRGB(40, 44, 54))
 
-local minimizeBtn = Instance.new("TextButton")
-minimizeBtn.Size = UDim2.new(0, 24, 0, 24)
-minimizeBtn.Position = UDim2.new(1, -24, 0, 0)
-minimizeBtn.BackgroundColor3 = THEME.card
-minimizeBtn.BorderSizePixel = 0
-minimizeBtn.TextColor3 = THEME.subtext
-minimizeBtn.Text = "—"
-minimizeBtn.Font = Enum.Font.GothamBold
-minimizeBtn.TextSize = 13
-minimizeBtn.Parent = header
-round(minimizeBtn, 6)
-stroke(minimizeBtn, THEME.stroke, 1)
+local row1 = makeRow(mainFrame, 2)
+local btnStart = makeBtn(row1, "Все трубы", UDim2.new(0.66, -3, 1, 0), nil, Color3.fromRGB(38, 140, 75))
+local btnStop  = makeBtn(row1, "Стоп", UDim2.new(0.34, -3, 1, 0), UDim2.new(0.66, 3, 0, 0), Color3.fromRGB(180, 50, 50))
 
--- 2. Статус
-local statusCard = Instance.new("Frame")
-statusCard.LayoutOrder = 2
-statusCard.Size = UDim2.new(1, 0, 0, 32)
-statusCard.BackgroundColor3 = THEME.card
-statusCard.BorderSizePixel = 0
-statusCard.Parent = mainFrame
-round(statusCard, 8)
-stroke(statusCard, THEME.stroke, 1)
+local row2 = makeRow(mainFrame, 3)
+local btnGen  = makeBtn(row2, "Генератор", UDim2.new(0.5, -3, 1, 0), nil, Color3.fromRGB(80, 60, 140))
+local btnComm = makeBtn(row2, "Коммуникация", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), Color3.fromRGB(80, 60, 140))
 
-local statusText = Instance.new("TextLabel")
-statusText.Size = UDim2.new(1, -16, 1, 0)
-statusText.Position = UDim2.new(0, 8, 0, 0)
-statusText.BackgroundTransparency = 1
-statusText.TextColor3 = THEME.statusIdle
-statusText.Text = "Готов к работе"
-statusText.Font = Enum.Font.GothamMedium
-statusText.TextSize = 12
-statusText.TextXAlignment = Enum.TextXAlignment.Left
-statusText.Parent = statusCard
+local row3 = makeRow(mainFrame, 4)
+local btnBridge = makeBtn(row3, "1. Мост", UDim2.new(0.5, -3, 1, 0), nil, Color3.fromRGB(80, 60, 140))
+local btnHatch  = makeBtn(row3, "2. Люк", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), Color3.fromRGB(80, 60, 140))
 
-local function setStatus(text, color)
-	statusText.Text = text
-	statusText.TextColor3 = color or THEME.text
-end
+local btnRaid = makeBtn(mainFrame, "Рейд база", UDim2.new(1, 0, 0, 32), nil, Color3.fromRGB(165, 85, 35), 5)
 
--- 3. Определение координат для моста
-local coordSection = Instance.new("Frame")
-coordSection.LayoutOrder = 3
-coordSection.Size = UDim2.new(1, 0, 0, 62)
-coordSection.BackgroundTransparency = 1
-coordSection.Parent = mainFrame
+local raidFrame = Instance.new("Frame")
+raidFrame.LayoutOrder = 6
+raidFrame.Size = UDim2.new(1, 0, 0, 98)
+raidFrame.BackgroundColor3 = Color3.fromRGB(28, 31, 38)
+raidFrame.BorderSizePixel = 0
+raidFrame.Visible = false
+raidFrame.Parent = mainFrame
+round(raidFrame, 8)
 
-local btnCalcCoords = Instance.new("TextButton")
-btnCalcCoords.Size = UDim2.new(1, 0, 0, 30)
-btnCalcCoords.Position = UDim2.new(0, 0, 0, 0)
-btnCalcCoords.BackgroundColor3 = THEME.btnCoord
-btnCalcCoords.BorderSizePixel = 0
-btnCalcCoords.TextColor3 = Color3.new(1, 1, 1)
-btnCalcCoords.Text = "📍 Вычислить координаты (для моста)"
-btnCalcCoords.Font = Enum.Font.GothamBold
-btnCalcCoords.TextSize = 11
-btnCalcCoords.Parent = coordSection
-round(btnCalcCoords, 8)
+local raidLayout = Instance.new("UIListLayout")
+raidLayout.Padding = UDim.new(0, 4)
+raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
+raidLayout.Parent = raidFrame
 
-local coordOutput = Instance.new("TextBox")
-coordOutput.Size = UDim2.new(1, 0, 0, 26)
-coordOutput.Position = UDim2.new(0, 0, 0, 36)
-coordOutput.BackgroundColor3 = THEME.card
-coordOutput.BorderSizePixel = 0
-coordOutput.TextColor3 = THEME.statusOk
-coordOutput.PlaceholderText = "Встань на мост и нажми кнопку выше..."
-coordOutput.Text = savedBridgePos and string.format("Vector3.new(%.2f, %.2f, %.2f)", savedBridgePos.X, savedBridgePos.Y, savedBridgePos.Z) or ""
-coordOutput.Font = Enum.Font.Code
-coordOutput.TextSize = 11
-coordOutput.ClearTextOnFocus = false
-coordOutput.TextEditable = false
-coordOutput.Parent = coordSection
-round(coordOutput, 6)
-stroke(coordOutput, THEME.stroke, 1)
+local raidPad = Instance.new("UIPadding")
+raidPad.PaddingTop = UDim.new(0, 6)
+raidPad.PaddingBottom = UDim.new(0, 6)
+raidPad.PaddingLeft = UDim.new(0, 6)
+raidPad.PaddingRight = UDim.new(0, 6)
+raidPad.Parent = raidFrame
 
--- 4. Кнопки "Все трубы" / "Стоп"
-local mainActions = Instance.new("Frame")
-mainActions.LayoutOrder = 4
-mainActions.Size = UDim2.new(1, 0, 0, 32)
-mainActions.BackgroundTransparency = 1
-mainActions.Parent = mainFrame
+local btnPipes = makeBtn(mainFrame, "Трубы", UDim2.new(1, 0, 0, 32), nil, Color3.fromRGB(48, 105, 190), 7)
 
-local btnStart = Instance.new("TextButton")
-btnStart.Size = UDim2.new(0.68, -4, 1, 0)
-btnStart.BackgroundColor3 = THEME.btnStart
-btnStart.BorderSizePixel = 0
-btnStart.TextColor3 = Color3.new(1, 1, 1)
-btnStart.Text = "▶ Все трубы"
-btnStart.Font = Enum.Font.GothamBold
-btnStart.TextSize = 13
-btnStart.Parent = mainActions
-round(btnStart, 8)
+local pipesFrame = Instance.new("ScrollingFrame")
+pipesFrame.LayoutOrder = 8
+pipesFrame.Size = UDim2.new(1, 0, 0, 140)
+pipesFrame.BackgroundColor3 = Color3.fromRGB(28, 31, 38)
+pipesFrame.BorderSizePixel = 0
+pipesFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+pipesFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+pipesFrame.ScrollBarThickness = 4
+pipesFrame.Visible = false
+pipesFrame.Parent = mainFrame
+round(pipesFrame, 8)
 
-local btnStop = Instance.new("TextButton")
-btnStop.Size = UDim2.new(0.32, 0, 1, 0)
-btnStop.Position = UDim2.new(0.68, 4, 0, 0)
-btnStop.BackgroundColor3 = THEME.btnStop
-btnStop.BorderSizePixel = 0
-btnStop.TextColor3 = Color3.new(1, 1, 1)
-btnStop.Text = "⏹ Стоп"
-btnStop.Font = Enum.Font.GothamBold
-btnStop.TextSize = 13
-btnStop.Parent = mainActions
-round(btnStop, 8)
+local pipeLayout = Instance.new("UIListLayout")
+pipeLayout.Padding = UDim.new(0, 4)
+pipeLayout.SortOrder = Enum.SortOrder.LayoutOrder
+pipeLayout.Parent = pipesFrame
 
--- 5. Быстрые ТП: Генератор и Коммуникации
-local quickGrid = Instance.new("Frame")
-quickGrid.LayoutOrder = 5
-quickGrid.Size = UDim2.new(1, 0, 0, 32)
-quickGrid.BackgroundTransparency = 1
-quickGrid.Parent = mainFrame
+local pipePad = Instance.new("UIPadding")
+pipePad.PaddingTop = UDim.new(0, 6)
+pipePad.PaddingBottom = UDim.new(0, 6)
+pipePad.PaddingLeft = UDim.new(0, 6)
+pipePad.PaddingRight = UDim.new(0, 6)
+pipePad.Parent = pipesFrame
 
-local btnGen = Instance.new("TextButton")
-btnGen.Size = UDim2.new(0.5, -4, 1, 0)
-btnGen.BackgroundColor3 = THEME.btnSpecial
-btnGen.BorderSizePixel = 0
-btnGen.TextColor3 = Color3.new(1, 1, 1)
-btnGen.Text = "⚡ Генератор"
-btnGen.Font = Enum.Font.GothamBold
-btnGen.TextSize = 12
-btnGen.Parent = quickGrid
-round(btnGen, 8)
-
-local btnComm = Instance.new("TextButton")
-btnComm.Size = UDim2.new(0.5, -4, 1, 0)
-btnComm.Position = UDim2.new(0.5, 4, 0, 0)
-btnComm.BackgroundColor3 = THEME.btnSpecial
-btnComm.BorderSizePixel = 0
-btnComm.TextColor3 = Color3.new(1, 1, 1)
-btnComm.Text = "📡 Коммуникация"
-btnComm.Font = Enum.Font.GothamBold
-btnComm.TextSize = 12
-btnComm.Parent = quickGrid
-round(btnComm, 8)
-
--- 6. Внутренний люк в 2 шага: 1. Мост -> 2. Люк
-local hatchGrid = Instance.new("Frame")
-hatchGrid.LayoutOrder = 6
-hatchGrid.Size = UDim2.new(1, 0, 0, 32)
-hatchGrid.BackgroundTransparency = 1
-hatchGrid.Parent = mainFrame
-
-local btnBridge = Instance.new("TextButton")
-btnBridge.Size = UDim2.new(0.5, -4, 1, 0)
-btnBridge.BackgroundColor3 = THEME.btnSpecial
-btnBridge.BorderSizePixel = 0
-btnBridge.TextColor3 = Color3.new(1, 1, 1)
-btnBridge.Text = "🌉 1. Мост"
-btnBridge.Font = Enum.Font.GothamBold
-btnBridge.TextSize = 12
-btnBridge.Parent = hatchGrid
-round(btnBridge, 8)
-
-local btnInnerHatch = Instance.new("TextButton")
-btnInnerHatch.Size = UDim2.new(0.5, -4, 1, 0)
-btnInnerHatch.Position = UDim2.new(0.5, 4, 0, 0)
-btnInnerHatch.BackgroundColor3 = THEME.btnSpecial
-btnInnerHatch.BorderSizePixel = 0
-btnInnerHatch.TextColor3 = Color3.new(1, 1, 1)
-btnInnerHatch.Text = "🕳️ 2. Люк"
-btnInnerHatch.Font = Enum.Font.GothamBold
-btnInnerHatch.TextSize = 12
-btnInnerHatch.Parent = hatchGrid
-round(btnInnerHatch, 8)
-
--- 7. Рейд база (меню с 3 точками)
-local btnRaid = Instance.new("TextButton")
-btnRaid.LayoutOrder = 7
-btnRaid.Size = UDim2.new(1, 0, 0, 32)
-btnRaid.BackgroundColor3 = THEME.btnSpecial
-btnRaid.BorderSizePixel = 0
-btnRaid.TextColor3 = Color3.new(1, 1, 1)
-btnRaid.Text = "⚔ Рейд база ▼"
-btnRaid.Font = Enum.Font.GothamBold
-btnRaid.TextSize = 12
-btnRaid.Parent = mainFrame
-round(btnRaid, 8)
-
-local raidListFrame = Instance.new("Frame")
-raidListFrame.LayoutOrder = 8
-raidListFrame.Size = UDim2.new(1, 0, 0, 98)
-raidListFrame.BackgroundColor3 = THEME.card
-raidListFrame.BorderSizePixel = 0
-raidListFrame.Visible = false
-raidListFrame.Parent = mainFrame
-round(raidListFrame, 8)
-stroke(raidListFrame, THEME.stroke, 1)
-
-local raidListLayout = Instance.new("UIListLayout")
-raidListLayout.Padding = UDim.new(0, 4)
-raidListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-raidListLayout.Parent = raidListFrame
-
-local raidListPad = Instance.new("UIPadding")
-raidListPad.PaddingTop = UDim.new(0, 6)
-raidListPad.PaddingBottom = UDim.new(0, 6)
-raidListPad.PaddingLeft = UDim.new(0, 6)
-raidListPad.PaddingRight = UDim.new(0, 6)
-raidListPad.Parent = raidListFrame
-
--- 8. Список труб
-local btnSelect = Instance.new("TextButton")
-btnSelect.LayoutOrder = 9
-btnSelect.Size = UDim2.new(1, 0, 0, 32)
-btnSelect.BackgroundColor3 = THEME.btnAction
-btnSelect.BorderSizePixel = 0
-btnSelect.TextColor3 = Color3.new(1, 1, 1)
-btnSelect.Text = "📋 Выбрать трубу (меню) ▼"
-btnSelect.Font = Enum.Font.GothamMedium
-btnSelect.TextSize = 12
-btnSelect.Parent = mainFrame
-round(btnSelect, 8)
-
-local pipesListFrame = Instance.new("ScrollingFrame")
-pipesListFrame.LayoutOrder = 10
-pipesListFrame.Size = UDim2.new(1, 0, 0, 150)
-pipesListFrame.BackgroundColor3 = THEME.card
-pipesListFrame.BorderSizePixel = 0
-pipesListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
-pipesListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
-pipesListFrame.ScrollBarThickness = 4
-pipesListFrame.Visible = false
-pipesListFrame.Parent = mainFrame
-round(pipesListFrame, 8)
-stroke(pipesListFrame, THEME.stroke, 1)
-
-local pipeListLayout = Instance.new("UIListLayout")
-pipeListLayout.Padding = UDim.new(0, 4)
-pipeListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-pipeListLayout.Parent = pipesListFrame
-
-local pipeListPad = Instance.new("UIPadding")
-pipeListPad.PaddingTop = UDim.new(0, 6)
-pipeListPad.PaddingBottom = UDim.new(0, 6)
-pipeListPad.PaddingLeft = UDim.new(0, 6)
-pipeListPad.PaddingRight = UDim.new(0, 6)
-pipeListPad.Parent = pipesListFrame
-
---------------------------------------------------------------------
--- ЗАПУСК РАБОЧЕГО ПОТОКА (один за раз)
---------------------------------------------------------------------
 local function startRun(fn)
 	if isRunning or isBusy then return end
 	isRunning = true
 	isBusy = true
-
 	task.spawn(function()
-		local ok, err = pcall(fn)
-		if not ok then
-			warn("[Naramato Error]:", err)
-			setStatus("Ошибка (см. F9)", THEME.btnStop)
-		end
+		pcall(fn)
 		setNoClip(false)
 		isRunning = false
 		isBusy = false
 	end)
 end
 
-for index, point in ipairs(RAID_POSITIONS) do
-	local rBtn = Instance.new("TextButton")
-	rBtn.LayoutOrder = index
-	rBtn.Size = UDim2.new(1, 0, 0, 26)
-	rBtn.BackgroundColor3 = THEME.bg
-	rBtn.BorderSizePixel = 0
-	rBtn.TextColor3 = THEME.text
-	rBtn.Text = point.name
-	rBtn.Font = Enum.Font.GothamBold
-	rBtn.TextSize = 12
-	rBtn.Parent = raidListFrame
-	round(rBtn, 6)
+local function tpTo(pos)
+	isRunning = false
+	setNoClip(false)
+	quickTeleport(pos)
+end
 
-	rBtn.MouseButton1Click:Connect(function()
-		isRunning = false
-		setNoClip(false)
-		setStatus("Рейд база: ТП на " .. point.name .. "...", THEME.btnSpecial)
-		quickTeleport(point.pos, setStatus)
-		setStatus("Рейд база: " .. point.name, THEME.statusOk)
+for i, pt in ipairs(RAID_POINTS) do
+	local b = makeBtn(raidFrame, pt.name, UDim2.new(1, 0, 0, 26), nil, Color3.fromRGB(42, 46, 58), i)
+	b.MouseButton1Click:Connect(function()
+		tpTo(pt.pos)
 	end)
 end
 
-for index, pipe in ipairs(PIPE_POSITIONS) do
-	local pBtn = Instance.new("TextButton")
-	pBtn.LayoutOrder = index
-	pBtn.Size = UDim2.new(1, -6, 0, 26)
-	pBtn.BackgroundColor3 = THEME.bg
-	pBtn.BorderSizePixel = 0
-	pBtn.TextColor3 = THEME.text
-	pBtn.Text = string.format("Труба %d (держать до урона)", pipe.id)
-	pBtn.Font = Enum.Font.Gotham
-	pBtn.TextSize = 12
-	pBtn.Parent = pipesListFrame
-	round(pBtn, 6)
-
-	pBtn.MouseButton1Click:Connect(function()
+for i, pipe in ipairs(PIPES) do
+	local b = makeBtn(pipesFrame, "Труба " .. pipe.id, UDim2.new(1, -6, 0, 26), nil, Color3.fromRGB(42, 46, 58), i)
+	b.MouseButton1Click:Connect(function()
 		startRun(function()
-			teleportUntilVerifiedDamage(pipe, setStatus)
-			if isRunning then
-				setStatus(string.format("%s пройдена!", pipe.name), THEME.statusOk)
-				isRunning = false
-			end
+			teleportUntilVerifiedDamage(pipe)
 		end)
 	end)
 end
 
---------------------------------------------------------------------
--- СОБЫТИЯ КНОПОК
---------------------------------------------------------------------
-btnCalcCoords.MouseButton1Click:Connect(function()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		setStatus("Персонаж не найден!", THEME.statusWarn)
-		return
-	end
-
-	local pos = hrp.Position
-	savedBridgePos = pos
-	local formatted = string.format("Vector3.new(%.2f, %.2f, %.2f)", pos.X, pos.Y, pos.Z)
-	coordOutput.Text = formatted
-	print("[Naramato Bridge Coords] " .. formatted)
-
-	if typeof(setclipboard) == "function" then
-		pcall(setclipboard, formatted)
-		setStatus("Координаты моста скопированы!", THEME.statusOk)
-	else
-		setStatus("Координаты моста сохранены!", THEME.statusOk)
-	end
-end)
-
-btnBridge.MouseButton1Click:Connect(function()
-	if not savedBridgePos then
-		setStatus("Сначала вычисли координаты моста!", THEME.statusWarn)
-		return
-	end
-	isRunning = false
-	setNoClip(false)
-	setStatus("Шаг 1: ТП на мост...", THEME.btnSpecial)
-	quickTeleport(savedBridgePos, setStatus)
-	setStatus("На мосту (жми 2. Люк)", THEME.statusOk)
-end)
-
-btnInnerHatch.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("Шаг 2: ТП во внутренний люк...", THEME.btnSpecial)
-	quickTeleport(INNER_HATCH_POS, setStatus)
-	setStatus("У внутреннего люка", THEME.statusOk)
-end)
+btnGen.MouseButton1Click:Connect(function() tpTo(GEN_POS) end)
+btnComm.MouseButton1Click:Connect(function() tpTo(COMM_POS) end)
+btnBridge.MouseButton1Click:Connect(function() tpTo(BRIDGE_POS) end)
+btnHatch.MouseButton1Click:Connect(function() tpTo(HATCH_POS) end)
 
 btnRaid.MouseButton1Click:Connect(function()
-	raidListFrame.Visible = not raidListFrame.Visible
-	btnRaid.Text = raidListFrame.Visible and "⚔ Рейд база ▲" or "⚔ Рейд база ▼"
+	raidFrame.Visible = not raidFrame.Visible
 end)
 
-btnSelect.MouseButton1Click:Connect(function()
-	pipesListFrame.Visible = not pipesListFrame.Visible
-	btnSelect.Text = pipesListFrame.Visible and "📋 Скрыть список ▲" or "📋 Выбрать трубу (меню) ▼"
-end)
-
-btnGen.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("ТП к Генератору...", THEME.btnSpecial)
-	quickTeleport(GENERATOR_POS, setStatus)
-	setStatus("У Генератора", THEME.statusOk)
-end)
-
-btnComm.MouseButton1Click:Connect(function()
-	isRunning = false
-	setNoClip(false)
-	setStatus("ТП к Коммуникациям...", THEME.btnSpecial)
-	quickTeleport(COMMUNIC_POS, setStatus)
-	setStatus("У Коммуникаций", THEME.statusOk)
+btnPipes.MouseButton1Click:Connect(function()
+	pipesFrame.Visible = not pipesFrame.Visible
 end)
 
 btnStop.MouseButton1Click:Connect(function()
 	isRunning = false
 	setNoClip(false)
-	setStatus("Остановлено", THEME.statusIdle)
 end)
 
 btnStart.MouseButton1Click:Connect(function()
 	startRun(function()
-		for _, pipe in ipairs(PIPE_POSITIONS) do
+		for _, pipe in ipairs(PIPES) do
 			if not isRunning then break end
-			teleportUntilVerifiedDamage(pipe, setStatus)
-		end
-
-		if isRunning then
-			setStatus("Все трубы успешно пройдены!", THEME.statusOk)
-			isRunning = false
+			teleportUntilVerifiedDamage(pipe)
 		end
 	end)
 end)
@@ -774,7 +417,7 @@ local function toggleUI(visible)
 	openBtn.Visible = not visible
 end
 
-minimizeBtn.MouseButton1Click:Connect(function() toggleUI(false) end)
+minBtn.MouseButton1Click:Connect(function() toggleUI(false) end)
 openBtn.MouseButton1Click:Connect(function() toggleUI(true) end)
 
 UserInputService.InputBegan:Connect(function(input, processed)
