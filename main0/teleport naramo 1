@@ -1,4 +1,4 @@
--- Naramato Hub + компактный прозрачный Чат-лог с рабочим переводом (RU <-> EN)
+-- Naramato Hub + Саботаж насосов (точный индикатор) + Прозрачный Чат-лог
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -8,6 +8,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
 while not player do
@@ -32,6 +33,7 @@ local SETTINGS = {
 	STREAM_TIMEOUT = 3,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
 	MAX_CHAT_MESSAGES = 120,
+	PUMP_RANGE = 16,
 }
 
 local PIPES = {
@@ -142,7 +144,7 @@ local function equipAnyTool()
 end
 
 --------------------------------------------------------------------
--- ИНТЕРФЕЙС (ОСНОВНОЕ ОКНО + КОМПАКТНОЕ ПРОЗРАЧНОЕ ОКНО ЧАТА)
+-- МОНТИРОВАНИЕ ИНТЕРФЕЙСА
 --------------------------------------------------------------------
 local GUI_NAME = "NaramatoHubGui"
 
@@ -203,8 +205,12 @@ local C = {
 	purple = Color3.fromRGB(88, 66, 152),
 	orange = Color3.fromRGB(175, 92, 38),
 	teal = Color3.fromRGB(36, 130, 148),
+	crimson = Color3.fromRGB(158, 44, 68),
 	warn = Color3.fromRGB(255, 198, 72),
 	ok = Color3.fromRGB(86, 218, 128),
+	dotGreen = Color3.fromRGB(46, 224, 102),
+	dotRed = Color3.fromRGB(225, 62, 62),
+	dotGrey = Color3.fromRGB(130, 138, 155),
 }
 
 local function addCorner(obj, radius)
@@ -288,7 +294,7 @@ addStroke(openBtn, C.stroke)
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = UDim2.new(0, 275, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 24, 0.30, 0)
+mainFrame.Position = UDim2.new(0, 24, 0.18, 0)
 mainFrame.BackgroundColor3 = C.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
@@ -375,11 +381,67 @@ addStroke(btnHeight, C.stroke)
 -- Кнопка окна чата
 local btnChatToggle = makeButton(mainFrame, "Окно чата", UDim2.new(1, 0, 0, 30), nil, C.teal, 8)
 
+-- Вкладка Насосы (с точным индикатором состояния кнопок)
+local btnPumpToggleMenu = makeButton(mainFrame, "Насосы [v]", UDim2.new(1, 0, 0, 30), nil, C.crimson, 9)
+
+local pumpTabDot = Instance.new("Frame")
+pumpTabDot.Size = UDim2.new(0, 10, 0, 10)
+pumpTabDot.Position = UDim2.new(0, 10, 0.5, -5)
+pumpTabDot.BackgroundColor3 = C.dotGrey
+pumpTabDot.BorderSizePixel = 0
+pumpTabDot.Parent = btnPumpToggleMenu
+addCorner(pumpTabDot, 10)
+addStroke(pumpTabDot, Color3.fromRGB(15, 17, 22), 0.2)
+
+local pumpFrame = Instance.new("Frame")
+pumpFrame.LayoutOrder = 10
+pumpFrame.Size = UDim2.new(1, 0, 0, 74)
+pumpFrame.BackgroundColor3 = C.panel
+pumpFrame.BorderSizePixel = 0
+pumpFrame.Visible = false
+pumpFrame.Parent = mainFrame
+addCorner(pumpFrame, 7)
+addStroke(pumpFrame, C.stroke)
+
+local pumpPad = Instance.new("UIPadding")
+pumpPad.PaddingTop = UDim.new(0, 6)
+pumpPad.PaddingBottom = UDim.new(0, 6)
+pumpPad.PaddingLeft = UDim.new(0, 6)
+pumpPad.PaddingRight = UDim.new(0, 6)
+pumpPad.Parent = pumpFrame
+
+local pumpRow1 = makeRow(pumpFrame, 28, 1)
+
+local pumpDotWrap = Instance.new("Frame")
+pumpDotWrap.Size = UDim2.new(0, 22, 1, 0)
+pumpDotWrap.Position = UDim2.new(0, 0, 0, 0)
+pumpDotWrap.BackgroundColor3 = C.bg
+pumpDotWrap.BorderSizePixel = 0
+pumpDotWrap.Parent = pumpRow1
+addCorner(pumpDotWrap, 7)
+addStroke(pumpDotWrap, C.stroke)
+
+local pumpDot = Instance.new("Frame")
+pumpDot.Size = UDim2.new(0, 12, 0, 12)
+pumpDot.Position = UDim2.new(0.5, -6, 0.5, -6)
+pumpDot.BackgroundColor3 = C.dotGrey
+pumpDot.BorderSizePixel = 0
+pumpDot.Parent = pumpDotWrap
+addCorner(pumpDot, 12)
+
+local btnKillPumps = makeButton(pumpRow1, "Вырубить", UDim2.new(0.54, -26, 1, 0), UDim2.new(0, 26, 0, 0), C.red)
+local btnAutoPumps = makeButton(pumpRow1, "Авто: ВЫКЛ", UDim2.new(0.46, -4, 1, 0), UDim2.new(0.54, 4, 0, 0), C.bg)
+addStroke(btnAutoPumps, C.stroke)
+
+local pumpRow2 = makeRow(pumpFrame, 28, 2)
+pumpRow2.Position = UDim2.new(0, 0, 0, 34)
+local btnTpPumps = makeButton(pumpRow2, "ТП к насосам", UDim2.new(1, 0, 1, 0), nil, C.purple)
+
 -- Рейд база (раскрывающаяся)
-local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 9)
+local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 11)
 
 local raidFrame = Instance.new("Frame")
-raidFrame.LayoutOrder = 10
+raidFrame.LayoutOrder = 12
 raidFrame.Size = UDim2.new(1, 0, 0, 40)
 raidFrame.BackgroundColor3 = C.panel
 raidFrame.BorderSizePixel = 0
@@ -402,10 +464,10 @@ raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
 raidLayout.Parent = raidFrame
 
 -- Список труб (раскрывающийся)
-local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 11)
+local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 13)
 
 local pipesFrame = Instance.new("ScrollingFrame")
-pipesFrame.LayoutOrder = 12
+pipesFrame.LayoutOrder = 14
 pipesFrame.Size = UDim2.new(1, 0, 0, 145)
 pipesFrame.BackgroundColor3 = C.panel
 pipesFrame.BorderSizePixel = 0
@@ -430,6 +492,274 @@ pipesLayout.SortOrder = Enum.SortOrder.LayoutOrder
 pipesLayout.Parent = pipesFrame
 
 --------------------------------------------------------------------
+-- ЛОГИКА ОТКЛЮЧЕНИЯ НАСОСОВ И ТОЧНОГО ИНДИКАТОРА
+--------------------------------------------------------------------
+local autoPumpSabotage = false
+local promptCooldowns = {}
+
+local CYR_UPPER = {
+	["А"]="а", ["Б"]="б", ["В"]="в", ["Г"]="г", ["Д"]="д", ["Е"]="е", ["Ё"]="ё",
+	["Ж"]="ж", ["З"]="з", ["И"]="и", ["Й"]="й", ["К"]="к", ["Л"]="л", ["М"]="м",
+	["Н"]="н", ["О"]="о", ["П"]="п", ["Р"]="р", ["С"]="с", ["Т"]="т", ["У"]="у",
+	["Ф"]="ф", ["Х"]="х", ["Ц"]="ц", ["Ч"]="ч", ["Ш"]="ш", ["Щ"]="щ", ["Ъ"]="ъ",
+	["Ы"]="ы", ["Ь"]="ь", ["Э"]="э", ["Ю"]="ю", ["Я"]="я",
+}
+
+local function utf8Lower(str)
+	local s = string.lower(tostring(str or ""))
+	return (string.gsub(s, "[\208\209][\128-\191]", CYR_UPPER))
+end
+
+local function isCoolingPumpPrompt(prompt)
+	if not prompt or not prompt:IsA("ProximityPrompt") then return false end
+
+	local objText = utf8Lower(prompt.ObjectText)
+	local fullText = objText .. " " .. utf8Lower(prompt.ActionText) .. " " .. utf8Lower(prompt.Name)
+	if prompt.Parent then
+		fullText = fullText .. " " .. utf8Lower(prompt.Parent.Name)
+	end
+
+	local hasCoolingPump = string.find(fullText, "насос охлажд", 1, true)
+		or string.find(fullText, "cooling pump", 1, true)
+		or string.find(fullText, "coolant pump", 1, true)
+
+	if hasCoolingPump then
+		return true
+	end
+
+	local hasPumpWord = string.find(fullText, "насос", 1, true) or string.find(fullText, "pump", 1, true)
+	local hasChannel = string.find(fullText, "альфа", 1, true)
+		or string.find(fullText, "бета", 1, true)
+		or string.find(fullText, "alpha", 1, true)
+		or string.find(fullText, "beta", 1, true)
+
+	return (hasPumpWord and hasChannel) and true or false
+end
+
+local function getPromptButtonPart(prompt)
+	local p = prompt.Parent
+	if not p then return nil end
+	if p:IsA("BasePart") then
+		return p
+	elseif p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then
+		return p.Parent
+	end
+	return nil
+end
+
+local function getPromptWorldPos(prompt)
+	local p = prompt.Parent
+	if not p then return nil end
+	if p:IsA("Attachment") then
+		return p.WorldPosition
+	elseif p:IsA("BasePart") then
+		return p.Position
+	elseif p:IsA("Model") then
+		return p:GetPivot().Position
+	end
+	return nil
+end
+
+local function classifyColor(col)
+	if col.G > 0.38 and col.G > col.R * 1.25 then
+		return "GREEN"
+	elseif col.R > 0.38 and col.R > col.G * 1.25 then
+		return "RED"
+	end
+	return nil
+end
+
+-- Определяет состояние конкретной кнопки насоса: "ON" (зелёная), "OFF" (красная), "UNKNOWN"
+local function getPumpState(prompt)
+	-- 1. Проверяем цвет самой детали-кнопки, к которой привязан ProximityPrompt
+	local btnPart = getPromptButtonPart(prompt)
+	if btnPart then
+		local directCol = classifyColor(btnPart.Color)
+		if directCol == "GREEN" then return "ON" end
+		if directCol == "RED" then return "OFF" end
+
+		-- Если сама деталь серая, проверяем только её прямых потомков (лампочку/накладку внутри кнопки)
+		for _, child in ipairs(btnPart:GetChildren()) do
+			if child:IsA("BasePart") then
+				local c = classifyColor(child.Color)
+				if c == "GREEN" then return "ON" end
+				if c == "RED" then return "OFF" end
+			elseif child:IsA("Light") and child.Enabled then
+				local c = classifyColor(child.Color)
+				if c == "GREEN" then return "ON" end
+				if c == "RED" then return "OFF" end
+			end
+		end
+	end
+
+	-- 2. Если привязано к Attachment/Model без цвета на корне, ищем индикатор только в радиусе 1.8 стада от кнопки
+	local promptPos = getPromptWorldPos(prompt)
+	local searchRoot = btnPart and btnPart.Parent or prompt.Parent
+	if promptPos and searchRoot then
+		local foundGreen = false
+		local foundRed = false
+		for _, obj in ipairs(searchRoot:GetDescendants()) do
+			if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
+				if (obj.Position - promptPos).Magnitude <= 1.8 then
+					local c = classifyColor(obj.Color)
+					if c == "GREEN" then foundGreen = true end
+					if c == "RED" then foundRed = true end
+				end
+			end
+		end
+		if foundGreen and not foundRed then return "ON" end
+		if foundRed and not foundGreen then return "OFF" end
+	end
+
+	return "UNKNOWN"
+end
+
+local function refreshPumpIndicator()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local myPos = hrp and hrp.Position
+
+	local onTotal = 0
+	local onInRange = 0
+	local offTotal = 0
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
+			local state = getPumpState(obj)
+			if state == "ON" then
+				onTotal = onTotal + 1
+				local pos = getPromptWorldPos(obj)
+				local allowedDist = math.max(SETTINGS.PUMP_RANGE, (obj.MaxActivationDistance or 10) + 4)
+				if not myPos or not pos or (pos - myPos).Magnitude <= allowedDist then
+					onInRange = onInRange + 1
+				end
+			elseif state == "OFF" then
+				offTotal = offTotal + 1
+			end
+		end
+	end
+
+	if onTotal > 0 then
+		pumpDot.BackgroundColor3 = C.dotGreen
+		pumpTabDot.BackgroundColor3 = C.dotGreen
+		if onInRange > 0 then
+			btnKillPumps.Text = string.format("Вырубить (%d)", onInRange)
+		else
+			btnKillPumps.Text = "Вырубить [далеко]"
+		end
+	elseif offTotal > 0 then
+		pumpDot.BackgroundColor3 = C.dotRed
+		pumpTabDot.BackgroundColor3 = C.dotRed
+		btnKillPumps.Text = "Вырубить"
+	else
+		pumpDot.BackgroundColor3 = C.dotGrey
+		pumpTabDot.BackgroundColor3 = C.dotGrey
+		btnKillPumps.Text = "Вырубить"
+	end
+end
+
+local function triggerPromptInstant(prompt)
+	if not prompt or not prompt.Parent then return false end
+
+	local origLos = prompt.RequiresLineOfSight
+	local origHold = prompt.HoldDuration
+
+	pcall(function()
+		prompt.RequiresLineOfSight = false
+	end)
+
+	if type(fireproximityprompt) == "function" then
+		local ok = pcall(fireproximityprompt, prompt)
+		pcall(function()
+			prompt.RequiresLineOfSight = origLos
+		end)
+		if ok then return true end
+	end
+
+	local okFallback = pcall(function()
+		prompt.HoldDuration = 0
+		prompt:InputHoldBegin()
+		task.wait(0.05)
+		prompt:InputHoldEnd()
+	end)
+
+	pcall(function()
+		prompt.HoldDuration = origHold
+		prompt.RequiresLineOfSight = origLos
+	end)
+
+	return okFallback
+end
+
+local function disableNearbyPumps(maxRange)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local myPos = hrp and hrp.Position
+	local limit = maxRange or SETTINGS.PUMP_RANGE
+	local triggeredCount = 0
+	local now = tick()
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
+			local pos = getPromptWorldPos(obj)
+			local dist = (myPos and pos) and (pos - myPos).Magnitude or 0
+			local allowedDist = math.max(limit, (obj.MaxActivationDistance or 10) + 4)
+
+			if not myPos or dist <= allowedDist then
+				local state = getPumpState(obj)
+				local lastHit = promptCooldowns[obj] or 0
+
+				-- Нажимаем ТОЛЬКО если кнопка реально зелёная (ON)
+				if state == "ON" and (now - lastHit) > 1.2 then
+					promptCooldowns[obj] = now
+					task.spawn(triggerPromptInstant, obj)
+					triggeredCount = triggeredCount + 1
+				end
+			end
+		end
+	end
+
+	return triggeredCount
+end
+
+local function findPumpConsolePosition()
+	local positions = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
+			local pos = getPromptWorldPos(obj)
+			if pos then
+				table.insert(positions, pos)
+			end
+		end
+	end
+
+	if #positions == 0 then return nil end
+
+	local sum = Vector3.zero
+	for _, p in ipairs(positions) do
+		sum = sum + p
+	end
+	return (sum / #positions) + Vector3.new(0, 2.5, 0)
+end
+
+-- Фоновое обновление индикатора и авто-сброс насосов
+task.spawn(function()
+	while screenGui and screenGui.Parent do
+		pcall(refreshPumpIndicator)
+
+		if autoPumpSabotage then
+			local count = disableNearbyPumps(SETTINGS.PUMP_RANGE)
+			if count > 0 then
+				setStatus("Сброшено насосов: " .. tostring(count), C.ok)
+			end
+			task.wait(0.25)
+		else
+			task.wait(0.35)
+		end
+	end
+end)
+
+--------------------------------------------------------------------
 -- КОМПАКТНОЕ ПРОЗРАЧНОЕ ОКНО ЧАТ-ЛОГА
 --------------------------------------------------------------------
 local alphaModes = {0.55, 0.82, 0.20}
@@ -437,7 +767,7 @@ local alphaIndex = 1
 
 local chatFrame = Instance.new("Frame")
 chatFrame.Size = UDim2.new(0, 325, 0, 195)
-chatFrame.Position = UDim2.new(0, 310, 0.30, 0)
+chatFrame.Position = UDim2.new(0, 310, 0.18, 0)
 chatFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 chatFrame.BackgroundTransparency = alphaModes[alphaIndex]
 chatFrame.BorderSizePixel = 0
@@ -572,8 +902,6 @@ local function smartHttpGet(url)
 			local code = tonumber(res.StatusCode) or 200
 			if code >= 200 and code < 300 then
 				return res.Body
-			else
-				warn("[Naramato Translate] HTTP:", code, string.sub(res.Body, 1, 100))
 			end
 		end
 	end
@@ -813,7 +1141,7 @@ local function submitRussianToEnglish()
 	task.spawn(function()
 		local enText = translateText(rawText, "ru", "en")
 		if not enText then
-			ruInputBox.PlaceholderText = "Ошибка сети/API (см. F9)"
+			ruInputBox.PlaceholderText = "Ошибка перевода"
 			task.wait(2.0)
 			if ruInputBox and ruInputBox.Parent then
 				ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
@@ -1146,6 +1474,39 @@ btnHeight.MouseButton1Click:Connect(function()
 	btnHeight.Text = "Доп. высота ТП: +" .. tostring(extraHeightModes[extraHeightIndex])
 end)
 
+btnKillPumps.MouseButton1Click:Connect(function()
+	local count = disableNearbyPumps(SETTINGS.PUMP_RANGE)
+	if count > 0 then
+		setStatus("Выключено насосов: " .. tostring(count), C.ok)
+		task.delay(0.25, function()
+			pcall(refreshPumpIndicator)
+		end)
+	else
+		setStatus("Нет активных насосов рядом", C.warn)
+	end
+end)
+
+btnAutoPumps.MouseButton1Click:Connect(function()
+	autoPumpSabotage = not autoPumpSabotage
+	btnAutoPumps.Text = autoPumpSabotage and "Авто: ВКЛ" or "Авто: ВЫКЛ"
+	btnAutoPumps.BackgroundColor3 = autoPumpSabotage and C.green or C.bg
+	setStatus(autoPumpSabotage and "Авто-сброс насосов ВКЛ" or "Авто-сброс насосов ВЫКЛ", autoPumpSabotage and C.ok or C.muted)
+end)
+
+btnTpPumps.MouseButton1Click:Connect(function()
+	local pos = findPumpConsolePosition()
+	if not pos then
+		setStatus("Пульт насосов не прогружен", C.warn)
+		return
+	end
+	startQuickTP(pos, "Насосы")
+end)
+
+btnPumpToggleMenu.MouseButton1Click:Connect(function()
+	pumpFrame.Visible = not pumpFrame.Visible
+	btnPumpToggleMenu.Text = pumpFrame.Visible and "Насосы [^]" or "Насосы [v]"
+end)
+
 btnRaidToggle.MouseButton1Click:Connect(function()
 	raidFrame.Visible = not raidFrame.Visible
 	btnRaidToggle.Text = raidFrame.Visible and "Рейд база [^]" or "Рейд база [v]"
@@ -1170,4 +1531,4 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	end
 end)
 
-print("[Naramato Hub + Compact ChatLog] Загружен успешно")
+print("[Naramato Hub + Exact Pump Indicator] Загружен успешно")
