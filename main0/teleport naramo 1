@@ -1,4 +1,4 @@
--- Naramato Hub + компактный прозрачный Чат-лог с двусторонним переводом (RU <-> EN)
+-- Naramato Hub + компактный прозрачный Чат-лог с рабочим переводом (RU <-> EN)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -437,7 +437,7 @@ local alphaIndex = 1
 
 local chatFrame = Instance.new("Frame")
 chatFrame.Size = UDim2.new(0, 325, 0, 195)
-chatFrame.Position = UDim2.new(0, 14, 0, 52)
+chatFrame.Position = UDim2.new(0, 310, 0.30, 0)
 chatFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 chatFrame.BackgroundTransparency = alphaModes[alphaIndex]
 chatFrame.BorderSizePixel = 0
@@ -552,6 +552,42 @@ local translationCache = {}
 local translateEnabled = true
 local msgCounter = 0
 
+local httpRequest = (syn and syn.request)
+	or (http and http.request)
+	or http_request
+	or (fluxus and fluxus.request)
+	or request
+
+local function smartHttpGet(url)
+	if type(httpRequest) == "function" then
+		local ok, res = pcall(httpRequest, {
+			Url = url,
+			Method = "GET",
+			Headers = {
+				["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+				["Accept"] = "application/json, text/plain, */*",
+			},
+		})
+		if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
+			local code = tonumber(res.StatusCode) or 200
+			if code >= 200 and code < 300 then
+				return res.Body
+			else
+				warn("[Naramato Translate] HTTP:", code, string.sub(res.Body, 1, 100))
+			end
+		end
+	end
+
+	local ok2, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if ok2 and type(body) == "string" and body ~= "" then
+		return body
+	end
+
+	return nil
+end
+
 local function escapeRich(str)
 	str = tostring(str or "")
 	str = string.gsub(str, "&", "&amp;")
@@ -582,12 +618,7 @@ local function needsTranslationToRu(str)
 	return false
 end
 
-local function translateText(text, sourceLang, targetLang)
-	local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
-	if translationCache[cacheKey] then
-		return translationCache[cacheKey]
-	end
-
+local function tryGoogleTranslate(text, sourceLang, targetLang)
 	local encoded = HttpService:UrlEncode(text)
 	local url = string.format(
 		"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
@@ -596,12 +627,8 @@ local function translateText(text, sourceLang, targetLang)
 		encoded
 	)
 
-	local ok, raw = pcall(function()
-		return game:HttpGet(url)
-	end)
-	if not ok or type(raw) ~= "string" or raw == "" then
-		return nil
-	end
+	local raw = smartHttpGet(url)
+	if not raw then return nil end
 
 	local okJson, data = pcall(function()
 		return HttpService:JSONDecode(raw)
@@ -618,12 +645,54 @@ local function translateText(text, sourceLang, targetLang)
 	end
 
 	local translated = table.concat(parts, "")
-	if translated == "" then
+	if translated ~= "" then
+		return translated
+	end
+	return nil
+end
+
+local function tryMyMemoryTranslate(text, sourceLang, targetLang)
+	local src = (sourceLang == "auto") and "en" or sourceLang
+	local encoded = HttpService:UrlEncode(text)
+	local url = string.format(
+		"https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s",
+		encoded,
+		src,
+		targetLang
+	)
+
+	local raw = smartHttpGet(url)
+	if not raw then return nil end
+
+	local okJson, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
 		return nil
 	end
 
-	translationCache[cacheKey] = translated
-	return translated
+	local translated = tostring(data.responseData.translatedText or "")
+	if translated ~= "" and not string.find(translated, "MYMEMORY WARNING", 1, true) then
+		return translated
+	end
+	return nil
+end
+
+local function translateText(text, sourceLang, targetLang)
+	local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
+	if translationCache[cacheKey] then
+		return translationCache[cacheKey]
+	end
+
+	local translated = tryGoogleTranslate(text, sourceLang, targetLang)
+		or tryMyMemoryTranslate(text, sourceLang, targetLang)
+
+	if translated and translated ~= "" then
+		translationCache[cacheKey] = translated
+		return translated
+	end
+
+	return nil
 end
 
 local function sendToGameChat(msg)
@@ -744,8 +813,8 @@ local function submitRussianToEnglish()
 	task.spawn(function()
 		local enText = translateText(rawText, "ru", "en")
 		if not enText then
-			ruInputBox.PlaceholderText = "Ошибка перевода"
-			task.wait(1.8)
+			ruInputBox.PlaceholderText = "Ошибка сети/API (см. F9)"
+			task.wait(2.0)
 			if ruInputBox and ruInputBox.Parent then
 				ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
 			end
