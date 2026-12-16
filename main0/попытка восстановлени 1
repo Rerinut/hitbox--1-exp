@@ -1,11 +1,21 @@
--- Reactor Sabotage (Отдельный скрипт: Охлаждение под землёй + Постепенное отключение)
+-- Reactor Sabotage v6 (Авто-возврат + Отход + Raycast + Сохранение + Мини-HUD + Чат RU<->EN)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
+-- Очистка предыдущей копии скрипта при перезапуске
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if type(env.ReactorSabotageCleanup) == "function" then
+	pcall(env.ReactorSabotageCleanup)
+end
+
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TextChatService = game:GetService("TextChatService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualUser = pcall(function() return game:GetService("VirtualUser") end) and game:GetService("VirtualUser") or nil
 local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
@@ -15,28 +25,128 @@ while not player do
 end
 
 --------------------------------------------------------------------
--- НАСТРОЙКИ
+-- НАСТРОЙКИ И СОХРАНЕНИЕ КОНФИГУРАЦИИ
 --------------------------------------------------------------------
+local CONFIG_FILE = "ReactorSabotage_v6.json"
+
 local SETTINGS = {
-	UNDER_GROUND_DEPTH = 8.5, -- глубина под полом (стадов)
-	RANGE = 24,               -- радиус срабатывания
-	PUMP_INTERVAL = 0.22,     -- пауза между проверками охлаждения
-	STEP_DELAY = 0.35,        -- задержка между постепенными переключениями
+	RANGE = 26,
+	RADAR_RANGE = 45,
+	DANGER_DIST = 18,
+	CACHE_DEBOUNCE = 2.5,
+	SCAN_INTERVAL = 0.45,
+	PUMP_INTERVAL = 0.22,
+	HOLD_SYSTEMS_SEC = 1.4,
+	ROTATION_SEC = 10.0,
+	STEP_DELAY = 0.28,
 	STREAM_TIMEOUT = 3,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
+	PANIC_KEY = Enum.KeyCode.F,
 }
 
+local DEPTH_MODES = {8.5, 6.5, 10.5}
+local depthIndex = 1
+
+local function getDepth()
+	return DEPTH_MODES[depthIndex]
+end
+
+local savedControlRoomPos = nil
+local savedEscapePos = nil
+local autoDiveOnEnemy = false
+local chatTranslateEnabled = true
+
+local function vecToTable(v)
+	return v and {x = v.X, y = v.Y, z = v.Z} or nil
+end
+
+local function tableToVec(t)
+	if type(t) == "table" and tonumber(t.x) and tonumber(t.y) and tonumber(t.z) then
+		return Vector3.new(t.x, t.y, t.z)
+	end
+	return nil
+end
+
+local function saveConfig()
+	if type(writefile) ~= "function" then return end
+	local payload = {
+		depthIndex = depthIndex,
+		controlRoomPos = vecToTable(savedControlRoomPos),
+		escapePos = vecToTable(savedEscapePos),
+		autoDiveOnEnemy = autoDiveOnEnemy,
+		chatTranslateEnabled = chatTranslateEnabled,
+	}
+	pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
+	end)
+end
+
+local function loadConfig()
+	if type(readfile) ~= "function" then return end
+	local ok, raw = pcall(readfile, CONFIG_FILE)
+	if not ok or type(raw) ~= "string" or raw == "" then return end
+	local okJson, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okJson or type(data) ~= "table" then return end
+
+	if type(data.depthIndex) == "number" and DEPTH_MODES[data.depthIndex] then
+		depthIndex = data.depthIndex
+	end
+	savedControlRoomPos = tableToVec(data.controlRoomPos)
+	savedEscapePos = tableToVec(data.escapePos)
+	if type(data.autoDiveOnEnemy) == "boolean" then
+		autoDiveOnEnemy = data.autoDiveOnEnemy
+	end
+	if type(data.chatTranslateEnabled) == "boolean" then
+		chatTranslateEnabled = data.chatTranslateEnabled
+	end
+end
+
+loadConfig()
+
 --------------------------------------------------------------------
--- СОСТОЯНИЕ И ФИЗИКА
+-- СОСТОЯНИЕ, КЭШ, СОЕДИНЕНИЯ И ФИЗИКА
 --------------------------------------------------------------------
+local scriptAlive = true
 local taskId = 0
+local connections = {}
 local noclipConn = nil
 local savedCollide = {}
+
 local underActive = false
 local underLiftY = 0
 local autoCoolant = false
-local gradualActive = false
+local holdAllSystems = false
+local rotationActive = false
+local autoHackActive = false
+local chainActive = false
 local promptCooldowns = {}
+
+-- Запоминание активного режима для авто-возврата после респавна
+-- mode: nil | "coolant" | "control" | "rotation" | "here"
+local resumeState = {
+	mode = nil,
+	pos = nil,
+	autoCool = false,
+	holdAll = false,
+}
+
+local cache = {
+	coolant = {},
+	controlRoom = {},
+	computers = {},
+	tempLabels = {},
+	dirty = true,
+	lastUpdated = 0,
+}
+
+local function trackConn(conn)
+	if conn then
+		table.insert(connections, conn)
+	end
+	return conn
+end
 
 local function getCharacter()
 	local char = player.Character or player.CharacterAdded:Wait()
@@ -88,8 +198,34 @@ local function getWorldPos(inst)
 	return nil
 end
 
+-- Проверка толщины перекрытия через Raycast, чтобы не застревать в толстом полу
+local function resolveSafeUndergroundPos(anchorPos, baseDepth)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = {}
+	if player.Character then
+		table.insert(ignore, player.Character)
+	end
+	params.FilterDescendantsInstances = ignore
+
+	local origin = anchorPos + Vector3.new(0, 2.0, 0)
+	local maxCheck = baseDepth + 6.0
+	local hit = Workspace:Raycast(origin, Vector3.new(0, -maxCheck, 0), params)
+
+	local finalDepth = baseDepth
+	if hit then
+		local distToFloor = origin.Y - hit.Position.Y
+		local minSafeDepth = distToFloor + 4.8
+		if minSafeDepth > finalDepth and minSafeDepth <= (baseDepth + 4.5) then
+			finalDepth = minSafeDepth
+		end
+	end
+
+	return anchorPos - Vector3.new(0, finalDepth, 0), finalDepth
+end
+
 --------------------------------------------------------------------
--- ИНТЕРФЕЙС
+-- ИНТЕРФЕЙС И МИНИ-HUD
 --------------------------------------------------------------------
 local GUI_NAME = "ReactorSabotageGui"
 
@@ -146,7 +282,9 @@ local C = {
 	muted = Color3.fromRGB(156, 164, 180),
 	green = Color3.fromRGB(38, 142, 76),
 	red = Color3.fromRGB(182, 54, 54),
+	blue = Color3.fromRGB(48, 108, 195),
 	purple = Color3.fromRGB(88, 66, 152),
+	orange = Color3.fromRGB(175, 92, 38),
 	teal = Color3.fromRGB(36, 130, 148),
 	warn = Color3.fromRGB(255, 198, 72),
 	ok = Color3.fromRGB(86, 218, 128),
@@ -181,7 +319,7 @@ local function makeBtn(parent, text, size, pos, color, order)
 	b.Text = text
 	b.TextColor3 = Color3.new(1, 1, 1)
 	b.Font = Enum.Font.GothamBold
-	b.TextSize = 12
+	b.TextSize = 11
 	b.Parent = parent
 	addCorner(b, 7)
 	return b
@@ -196,14 +334,71 @@ local function makeRow(parent, h, order)
 	return r
 end
 
-local openBtn = makeBtn(screenGui, "Меню", UDim2.new(0, 74, 0, 28), UDim2.new(0, 20, 0.45, 0), C.bg)
-openBtn.Visible = false
-addStroke(openBtn, C.stroke)
+local function makeLabel(parent, text, order)
+	local l = Instance.new("TextLabel")
+	l.LayoutOrder = order
+	l.Size = UDim2.new(1, 0, 0, 14)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = C.muted
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 10
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = parent
+	return l
+end
+
+local function makeDraggable(handle, target)
+	local dragging, dragStart, startPos = false, nil, nil
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
+		end
+	end)
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local d = input.Position - dragStart
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end))
+	trackConn(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end))
+end
+
+-- Мини-HUD при сворачивании основного меню
+local miniHud = Instance.new("Frame")
+miniHud.Size = UDim2.new(0, 265, 0, 28)
+miniHud.Position = UDim2.new(0, 20, 0.45, 0)
+miniHud.BackgroundColor3 = C.bg
+miniHud.BorderSizePixel = 0
+miniHud.Visible = false
+miniHud.Parent = screenGui
+addCorner(miniHud, 8)
+addStroke(miniHud, C.stroke)
+
+local openBtn = makeBtn(miniHud, "Меню", UDim2.new(0, 56, 1, -4), UDim2.new(0, 2, 0, 2), C.blue)
+local miniHudLbl = Instance.new("TextLabel")
+miniHudLbl.Size = UDim2.new(1, -64, 1, 0)
+miniHudLbl.Position = UDim2.new(0, 62, 0, 0)
+miniHudLbl.BackgroundTransparency = 1
+miniHudLbl.Text = "Ядро: -- • Радар: чисто"
+miniHudLbl.TextColor3 = C.text
+miniHudLbl.Font = Enum.Font.GothamBold
+miniHudLbl.TextSize = 10
+miniHudLbl.TextXAlignment = Enum.TextXAlignment.Left
+miniHudLbl.TextTruncate = Enum.TextTruncate.AtEnd
+miniHudLbl.Parent = miniHud
+makeDraggable(miniHud, miniHud)
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 265, 0, 0)
+mainFrame.Size = UDim2.new(0, 304, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 24, 0.22, 0)
+mainFrame.Position = UDim2.new(0, 24, 0.14, 0)
 mainFrame.BackgroundColor3 = C.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
@@ -222,44 +417,35 @@ pad.PaddingLeft = UDim.new(0, 10)
 pad.PaddingRight = UDim.new(0, 10)
 pad.Parent = mainFrame
 
--- Перетаскивание за шапку
-local header = makeRow(mainFrame, 24, 1)
+-- Шапка + Датчик температуры
+local header = makeRow(mainFrame, 22, 1)
 header.Active = true
 
 local titleLbl = Instance.new("TextLabel")
-titleLbl.Size = UDim2.new(1, -28, 1, 0)
+titleLbl.Size = UDim2.new(0.46, 0, 1, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Reactor Sabotage"
+titleLbl.Text = "Sabotage v6"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 13
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 titleLbl.Parent = header
 
-local minBtn = makeBtn(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
-addStroke(minBtn, C.stroke)
+local tempLbl = Instance.new("TextLabel")
+tempLbl.Size = UDim2.new(0.54, -28, 1, 0)
+tempLbl.Position = UDim2.new(0.46, 0, 0, 0)
+tempLbl.BackgroundTransparency = 1
+tempLbl.Text = "Ядро: --"
+tempLbl.TextColor3 = C.warn
+tempLbl.Font = Enum.Font.GothamBold
+tempLbl.TextSize = 11
+tempLbl.TextXAlignment = Enum.TextXAlignment.Right
+tempLbl.TextTruncate = Enum.TextTruncate.AtEnd
+tempLbl.Parent = header
 
-do
-	local dragging, dragStart, startPos = false, nil, nil
-	header.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			dragStart = input.Position
-			startPos = mainFrame.Position
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local d = input.Position - dragStart
-			mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = false
-		end
-	end)
-end
+local minBtn = makeBtn(header, "-", UDim2.new(0, 22, 0, 22), UDim2.new(1, -22, 0, 0), C.panel)
+addStroke(minBtn, C.stroke)
+makeDraggable(header, mainFrame)
 
 -- Статус + Стоп
 local topRow = makeRow(mainFrame, 28, 2)
@@ -275,7 +461,7 @@ local statusLbl = Instance.new("TextLabel")
 statusLbl.Size = UDim2.new(1, -10, 1, 0)
 statusLbl.Position = UDim2.new(0, 5, 0, 0)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Готов"
+statusLbl.Text = "Готов [F — нырок]"
 statusLbl.TextColor3 = C.muted
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 11
@@ -290,12 +476,79 @@ local function setStatus(text, color)
 	statusLbl.TextColor3 = color or C.text
 end
 
--- Кнопка скрытого режима охлаждения под землёй
-local btnCoolUnder = makeBtn(mainFrame, "Охлаждение (под землю)", UDim2.new(1, 0, 0, 30), nil, C.purple, 3)
+-- Live-сканер обстановки (радар + комп + 4 узла)
+local scannerCard = Instance.new("Frame")
+scannerCard.LayoutOrder = 3
+scannerCard.Size = UDim2.new(1, 0, 0, 48)
+scannerCard.BackgroundColor3 = C.panel
+scannerCard.BorderSizePixel = 0
+scannerCard.Parent = mainFrame
+addCorner(scannerCard, 7)
+addStroke(scannerCard, C.stroke)
 
--- Строка индикатора + ручного выключения + авто-охлаждения
-local coolRow = makeRow(mainFrame, 28, 4)
+local radarLbl = Instance.new("TextLabel")
+radarLbl.Size = UDim2.new(1, -12, 0, 20)
+radarLbl.Position = UDim2.new(0, 6, 0, 3)
+radarLbl.BackgroundTransparency = 1
+radarLbl.Text = "Радар: чисто • Комп: поиск..."
+radarLbl.TextColor3 = C.ok
+radarLbl.Font = Enum.Font.GothamBold
+radarLbl.TextSize = 10
+radarLbl.TextXAlignment = Enum.TextXAlignment.Left
+radarLbl.TextTruncate = Enum.TextTruncate.AtEnd
+radarLbl.Parent = scannerCard
 
+local nodesRow = Instance.new("Frame")
+nodesRow.Size = UDim2.new(1, -12, 0, 20)
+nodesRow.Position = UDim2.new(0, 6, 0, 24)
+nodesRow.BackgroundTransparency = 1
+nodesRow.Parent = scannerCard
+
+local function makeNodeBadge(text, idx)
+	local b = Instance.new("Frame")
+	b.Size = UDim2.new(0.25, -3, 1, 0)
+	b.Position = UDim2.new(0.25 * (idx - 1), (idx > 1 and 2 or 0), 0, 0)
+	b.BackgroundColor3 = C.bg
+	b.BorderSizePixel = 0
+	b.Parent = nodesRow
+	addCorner(b, 5)
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.new(0, 7, 0, 7)
+	dot.Position = UDim2.new(0, 5, 0.5, -3)
+	dot.BackgroundColor3 = C.dotGrey
+	dot.BorderSizePixel = 0
+	dot.Parent = b
+	addCorner(dot, 7)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -15, 1, 0)
+	lbl.Position = UDim2.new(0, 15, 0, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = C.text
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 9
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = b
+
+	return dot
+end
+
+local dotCool = makeNodeBadge("Охл", 1)
+local dotFW   = makeNodeBadge("Вода", 2)
+local dotRods = makeNodeBadge("Стерж", 3)
+local dotTurb = makeNodeBadge("Турб", 4)
+
+-- Блок 1: Водяное охлаждение и авто-ротация
+makeLabel(mainFrame, "1. Охлаждение и авто-ротация:", 4)
+
+local coolTopRow = makeRow(mainFrame, 28, 5)
+local btnCoolUnder = makeBtn(coolTopRow, "Охлажд. под землю", UDim2.new(0.64, -3, 1, 0), nil, C.purple)
+local btnDepth = makeBtn(coolTopRow, "Глубина: " .. tostring(getDepth()) .. "м", UDim2.new(0.36, -3, 1, 0), UDim2.new(0.64, 3, 0, 0), C.panel)
+addStroke(btnDepth, C.stroke)
+
+local coolRow = makeRow(mainFrame, 28, 6)
 local dotBox = Instance.new("Frame")
 dotBox.Size = UDim2.new(0, 24, 1, 0)
 dotBox.BackgroundColor3 = C.panel
@@ -316,14 +569,304 @@ local btnKillCool = makeBtn(coolRow, "Вырубить", UDim2.new(0.52, -28, 1,
 local btnAutoCool = makeBtn(coolRow, "Авто: ВЫКЛ", UDim2.new(0.48, -4, 1, 0), UDim2.new(0.52, 4, 0, 0), C.panel)
 addStroke(btnAutoCool, C.stroke)
 
--- Строка: Под пол с текущей точки + Постепенное отключение
-local subRow = makeRow(mainFrame, 28, 5)
-local btnFloorHere = makeBtn(subRow, "Под пол (-8.5)", UDim2.new(0.5, -3, 1, 0), nil, C.teal)
-local btnGradual = makeBtn(subRow, "Постепенно", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.panel)
-addStroke(btnGradual, C.stroke)
+local btnRotation = makeBtn(mainFrame, "Ротация (Насосы ↔ Пульт): ВЫКЛ", UDim2.new(1, 0, 0, 28), nil, C.orange, 7)
+
+-- Блок 2: Комната управления, авто-нырок и взлом
+makeLabel(mainFrame, "2. Управление, авто-нырок и взлом:", 8)
+
+local crRow1 = makeRow(mainFrame, 28, 9)
+local btnFloorHere = makeBtn(crRow1, "Пульт (под пол)", UDim2.new(0.5, -3, 1, 0), nil, C.teal)
+local btnAutoDive = makeBtn(
+	crRow1,
+	autoDiveOnEnemy and "Авто-нырок: ВКЛ" or "Авто-нырок: ВЫКЛ",
+	UDim2.new(0.5, -3, 1, 0),
+	UDim2.new(0.5, 3, 0, 0),
+	autoDiveOnEnemy and C.green or C.panel
+)
+addStroke(btnAutoDive, C.stroke)
+
+local crRow2 = makeRow(mainFrame, 28, 10)
+local btnToComp = makeBtn(crRow2, "К компу + Взлом", UDim2.new(0.54, -3, 1, 0), nil, C.purple)
+local btnSaveCR = makeBtn(crRow2, savedControlRoomPos and "Пульт [OK]" or "Задать пульт", UDim2.new(0.46, -3, 1, 0), UDim2.new(0.54, 3, 0, 0), C.panel)
+addStroke(btnSaveCR, C.stroke)
+
+local crRow3 = makeRow(mainFrame, 28, 11)
+local btnAllChain = makeBtn(crRow3, "Этап (1 раз)", UDim2.new(0.46, -3, 1, 0), nil, C.orange)
+local btnHoldAll = makeBtn(crRow3, "Авто-саботаж: ВЫКЛ", UDim2.new(0.54, -3, 1, 0), UDim2.new(0.46, 3, 0, 0), C.panel)
+addStroke(btnHoldAll, C.stroke)
+
+local crRow4 = makeRow(mainFrame, 28, 12)
+local btnRodsUp = makeBtn(crRow4, "Стержни UP", UDim2.new(1/3, -3, 1, 0), nil, C.blue)
+local btnFeedwater = makeBtn(crRow4, "Вырубить FW", UDim2.new(1/3, -3, 1, 0), UDim2.new(1/3, 2, 0, 0), C.blue)
+local btnTurbines = makeBtn(crRow4, "Сбить турбины", UDim2.new(1/3, -2, 1, 0), UDim2.new(2/3, 3, 0, 0), C.blue)
+
+-- Блок 3: Отход и встроенный перевод в чате Roblox
+makeLabel(mainFrame, "3. Отход и чат-переводчик:", 13)
+
+local escRow = makeRow(mainFrame, 28, 14)
+local btnSaveEsc = makeBtn(escRow, savedEscapePos and "Отход [OK]" or "Задать отход", UDim2.new(0.5, -3, 1, 0), nil, C.panel)
+addStroke(btnSaveEsc, C.stroke)
+local btnGoEsc = makeBtn(escRow, "Отход (эвакуация)", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.teal)
+
+local btnChatTrans = makeBtn(
+	mainFrame,
+	chatTranslateEnabled and "Чат-перевод RU↔EN: ВКЛ" or "Чат-перевод RU↔EN: ВЫКЛ",
+	UDim2.new(1, 0, 0, 28),
+	nil,
+	chatTranslateEnabled and C.green or C.panel,
+	15
+)
+
+btnChatTrans.MouseButton1Click:Connect(function()
+	chatTranslateEnabled = not chatTranslateEnabled
+	btnChatTrans.Text = chatTranslateEnabled and "Чат-перевод RU↔EN: ВКЛ" or "Чат-перевод RU↔EN: ВЫКЛ"
+	btnChatTrans.BackgroundColor3 = chatTranslateEnabled and C.green or C.panel
+	saveConfig()
+	setStatus(chatTranslateEnabled and "Перевод в чате Roblox ВКЛ" or "Перевод в чате ВЫКЛ", chatTranslateEnabled and C.ok or C.muted)
+end)
 
 --------------------------------------------------------------------
--- ЛОГИКА ОХЛАЖДЕНИЯ И ИНДИКАТОРА
+-- ВСТРОЕННЫЙ ПЕРЕВОДЧИК В СТАНДАРТНОМ ЧАТЕ ROBLOX (RU <-> EN)
+--------------------------------------------------------------------
+local translationCache = {}
+local recentSelfSent = {}
+local prevChatCallback = TextChatService.OnIncomingMessage
+
+local httpRequest = (syn and syn.request)
+	or (http and http.request)
+	or http_request
+	or (fluxus and fluxus.request)
+	or request
+
+local function smartHttpGet(url)
+	if type(httpRequest) == "function" then
+		local ok, res = pcall(httpRequest, {
+			Url = url,
+			Method = "GET",
+			Headers = {
+				["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+				["Accept"] = "application/json, text/plain, */*",
+			},
+		})
+		if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
+			local code = tonumber(res.StatusCode) or 200
+			if code >= 200 and code < 300 then
+				return res.Body
+			end
+		end
+	end
+
+	local ok2, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if ok2 and type(body) == "string" and body ~= "" then
+		return body
+	end
+
+	return nil
+end
+
+local function escapeRich(str)
+	str = tostring(str or "")
+	str = string.gsub(str, "&", "&amp;")
+	str = string.gsub(str, "<", "&lt;")
+	str = string.gsub(str, ">", "&gt;")
+	return str
+end
+
+local function hasCyrillic(str)
+	return string.find(tostring(str or ""), "[\208\209][\128-\191]") ~= nil
+end
+
+local function hasForeignLetters(str)
+	if string.match(str, "[A-Za-z]") then
+		return true
+	end
+	for b1 in string.gmatch(str, "([\194-\244])[\128-\191]") do
+		local byte1 = string.byte(b1)
+		if byte1 ~= 208 and byte1 ~= 209 then
+			return true
+		end
+	end
+	return false
+end
+
+local function tryGoogleTranslate(text, sourceLang, targetLang)
+	local encoded = HttpService:UrlEncode(text)
+	local url = string.format(
+		"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
+		sourceLang,
+		targetLang,
+		encoded
+	)
+
+	local raw = smartHttpGet(url)
+	if not raw then return nil end
+
+	local okJson, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okJson or type(data) ~= "table" or type(data[1]) ~= "table" then
+		return nil
+	end
+
+	local parts = {}
+	for _, seg in ipairs(data[1]) do
+		if type(seg) == "table" and seg[1] ~= nil then
+			table.insert(parts, tostring(seg[1]))
+		end
+	end
+
+	local translated = table.concat(parts, "")
+	if translated ~= "" then
+		return translated
+	end
+	return nil
+end
+
+local function tryMyMemoryTranslate(text, sourceLang, targetLang)
+	local src = (sourceLang == "auto") and "en" or sourceLang
+	local encoded = HttpService:UrlEncode(text)
+	local url = string.format(
+		"https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s",
+		encoded,
+		src,
+		targetLang
+	)
+
+	local raw = smartHttpGet(url)
+	if not raw then return nil end
+
+	local okJson, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
+		return nil
+	end
+
+	local translated = tostring(data.responseData.translatedText or "")
+	if translated ~= "" and not string.find(translated, "MYMEMORY WARNING", 1, true) then
+		return translated
+	end
+	return nil
+end
+
+local function translateText(text, sourceLang, targetLang)
+	local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
+	if translationCache[cacheKey] then
+		return translationCache[cacheKey]
+	end
+
+	local translated = tryGoogleTranslate(text, sourceLang, targetLang)
+		or tryMyMemoryTranslate(text, sourceLang, targetLang)
+
+	if translated and translated ~= "" then
+		translationCache[cacheKey] = translated
+		return translated
+	end
+
+	return nil
+end
+
+local function sendToRobloxChat(msg, channel)
+	local sent = false
+	pcall(function()
+		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+			local targetChan = (channel and channel:IsA("TextChannel")) and channel or nil
+			if not targetChan then
+				local channels = TextChatService:FindFirstChild("TextChannels")
+				targetChan = channels and (channels:FindFirstChild("RBXGeneral") or channels:GetChildren()[1])
+			end
+			if targetChan and targetChan:IsA("TextChannel") then
+				targetChan:SendAsync(msg)
+				sent = true
+			end
+		end
+	end)
+
+	if not sent then
+		pcall(function()
+			local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+			local sayMsg = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
+			if sayMsg and sayMsg:IsA("RemoteEvent") then
+				sayMsg:FireServer(msg, "All")
+				sent = true
+			end
+		end)
+	end
+
+	return sent
+end
+
+pcall(function()
+	TextChatService.OnIncomingMessage = function(message)
+		local props = prevChatCallback and prevChatCallback(message) or Instance.new("TextChatMessageProperties")
+
+		if not scriptAlive or not chatTranslateEnabled then
+			return props
+		end
+
+		local rawText = message.Text or ""
+		if rawText == "" or string.sub(rawText, 1, 1) == "/" then
+			return props
+		end
+
+		local src = message.TextSource
+		local isSelf = src and (src.UserId == player.UserId)
+
+		if isSelf and hasCyrillic(rawText) then
+			local now = tick()
+			if not recentSelfSent[rawText] or (now - recentSelfSent[rawText]) > 2.0 then
+				recentSelfSent[rawText] = now
+				local chan = message.TextChannel
+				task.spawn(function()
+					local enText = translateText(rawText, "ru", "en")
+					if enText and enText ~= "" and string.lower(enText) ~= string.lower(rawText) then
+						recentSelfSent[enText] = tick()
+						sendToRobloxChat(enText, chan)
+					end
+				end)
+			end
+			return props
+		end
+
+		if not isSelf and hasForeignLetters(rawText) then
+			local ruText = translateText(rawText, "auto", "ru")
+			if ruText and ruText ~= "" and string.lower(ruText) ~= string.lower(rawText) then
+				local baseBody = (props.Text ~= "" and props.Text) or escapeRich(rawText)
+				props.Text = baseBody .. string.format('\n<font color="#86EFAC">↳ %s</font>', escapeRich(ruText))
+			end
+		end
+
+		return props
+	end
+end)
+
+pcall(function()
+	if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
+		trackConn(player.Chatted:Connect(function(msg)
+			if not scriptAlive or not chatTranslateEnabled or not msg or msg == "" or string.sub(msg, 1, 1) == "/" then
+				return
+			end
+			if hasCyrillic(msg) then
+				local now = tick()
+				if not recentSelfSent[msg] or (now - recentSelfSent[msg]) > 2.0 then
+					recentSelfSent[msg] = now
+					task.spawn(function()
+						local enText = translateText(msg, "ru", "en")
+						if enText and enText ~= "" then
+							recentSelfSent[enText] = tick()
+							sendToRobloxChat(enText, nil)
+						end
+					end)
+				end
+			end
+		end))
+	end
+end)
+
+--------------------------------------------------------------------
+-- СОБЫТИЙНОЕ КЭШИРОВАНИЕ И КЛАССИФИКАЦИЯ ОБЪЕКТОВ
 --------------------------------------------------------------------
 local CYR_UPPER = {
 	["А"]="а", ["Б"]="б", ["В"]="в", ["Г"]="г", ["Д"]="д", ["Е"]="е", ["Ё"]="ё",
@@ -338,19 +881,141 @@ local function utf8Lower(str)
 	return (string.gsub(s, "[\208\209][\128-\191]", CYR_UPPER))
 end
 
-local function isCoolantPrompt(prompt)
-	if not prompt or not prompt:IsA("ProximityPrompt") then return false end
-	local txt = utf8Lower(prompt.ObjectText) .. " " .. utf8Lower(prompt.ActionText) .. " " .. utf8Lower(prompt.Name)
-	if prompt.Parent then
-		txt = txt .. " " .. utf8Lower(prompt.Parent.Name)
+local function getControlFullText(inst)
+	local parts = {utf8Lower(inst.Name)}
+	if inst:IsA("ProximityPrompt") then
+		table.insert(parts, utf8Lower(inst.ObjectText))
+		table.insert(parts, utf8Lower(inst.ActionText))
 	end
-	if string.find(txt, "насос охлажд", 1, true) or string.find(txt, "cooling pump", 1, true) or string.find(txt, "coolant pump", 1, true) then
+
+	local parent = inst.Parent
+	if parent then
+		for _, d in ipairs(parent:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Visible then
+				local t = string.match(d.Text or "", "^%s*(.-)%s*$")
+				if t ~= "" and #t <= 32 then
+					table.insert(parts, utf8Lower(t))
+				end
+			end
+		end
+	end
+
+	local cur = parent
+	for _ = 1, 3 do
+		if not cur or cur == Workspace then break end
+		table.insert(parts, utf8Lower(cur.Name))
+		cur = cur.Parent
+	end
+	return table.concat(parts, " ")
+end
+
+local function hasAnyKeyword(text, words)
+	for _, w in ipairs(words) do
+		if string.find(text, w, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local CATEGORY_KEYWORDS = {
+	rods = {"rod", "стерж", "raise", "подн", "вывод", "power +", "increase"},
+	feedwater = {"feedwater", "feed water", "питательн", "fw", "water pump", "водян"},
+	turbines = {"turbine", "турбин", "sync", "синхрон", "valve", "клапан", "accel"},
+}
+
+local function isBlockedControl(text)
+	return hasAnyKeyword(text, {
+		"scram", "аварийн", "сброс стерж",
+		"relief", "сброс давл", "азот", "nitrogen",
+		"seat", "сидень", "кресл", "стул",
+		"lower", "опуст", "ввод стерж",
+	})
+end
+
+local function isCoolantPrompt(prompt, cachedTxt)
+	if not prompt or not prompt:IsA("ProximityPrompt") then return false end
+	local txt = cachedTxt or getControlFullText(prompt)
+	if hasAnyKeyword(txt, {"насос охлажд", "cooling pump", "coolant pump", "coolant valve"}) then
 		return true
 	end
-	local hasPump = string.find(txt, "насос", 1, true) or string.find(txt, "pump", 1, true)
-	local hasLine = string.find(txt, "альфа", 1, true) or string.find(txt, "бета", 1, true)
-		or string.find(txt, "alpha", 1, true) or string.find(txt, "beta", 1, true)
+	local hasPump = hasAnyKeyword(txt, {"насос", "pump"})
+	local hasLine = hasAnyKeyword(txt, {"альфа", "бета", "alpha", "beta"})
 	return (hasPump and hasLine) and true or false
+end
+
+local function isRaidComputerPrompt(prompt, cachedTxt)
+	if not prompt or not prompt:IsA("ProximityPrompt") then return false end
+	local txt = cachedTxt or getControlFullText(prompt)
+	return hasAnyKeyword(txt, {"computer", "компьют", "hack", "взлом", "terminal", "терминал", "raid"})
+end
+
+trackConn(Workspace.DescendantAdded:Connect(function(inst)
+	if inst:IsA("ProximityPrompt") or inst:IsA("ClickDetector") or inst:IsA("TextLabel") then
+		cache.dirty = true
+	end
+end))
+
+trackConn(Workspace.DescendantRemoving:Connect(function(inst)
+	if inst:IsA("ProximityPrompt") or inst:IsA("ClickDetector") then
+		cache.dirty = true
+	end
+end))
+
+local function refreshObjectCache(force)
+	local now = tick()
+	if not force then
+		if not cache.dirty and (now - cache.lastUpdated) < 12.0 then
+			return
+		end
+		if (now - cache.lastUpdated) < SETTINGS.CACHE_DEBOUNCE then
+			return
+		end
+	end
+
+	cache.lastUpdated = now
+	cache.dirty = false
+
+	table.clear(cache.coolant)
+	table.clear(cache.controlRoom)
+	table.clear(cache.computers)
+	table.clear(cache.tempLabels)
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
+			local txt = getControlFullText(obj)
+			if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj, txt) then
+				table.insert(cache.coolant, {inst = obj, text = txt})
+			elseif obj:IsA("ProximityPrompt") and isRaidComputerPrompt(obj, txt) then
+				table.insert(cache.computers, {inst = obj, text = txt})
+			elseif not isBlockedControl(txt) then
+				local cat = nil
+				if hasAnyKeyword(txt, CATEGORY_KEYWORDS.feedwater) then
+					cat = "feedwater"
+				elseif hasAnyKeyword(txt, CATEGORY_KEYWORDS.rods) then
+					cat = "rods"
+				elseif hasAnyKeyword(txt, CATEGORY_KEYWORDS.turbines) then
+					cat = "turbines"
+				end
+				if cat then
+					table.insert(cache.controlRoom, {inst = obj, text = txt, cat = cat})
+				end
+			end
+		elseif obj:IsA("TextLabel") and obj.Visible then
+			local raw = string.match(obj.Text or "", "^%s*(.-)%s*$")
+			if raw ~= "" and #raw <= 24 then
+				local low = utf8Lower(raw)
+				if string.find(low, "kelvin", 1, true)
+					or string.find(low, "meltdown", 1, true)
+					or string.find(low, "temp", 1, true)
+					or string.match(raw, "%d+%.?%d*%s*K$")
+					or string.match(raw, "%d+%.?%d*%s*°C")
+				then
+					table.insert(cache.tempLabels, obj)
+				end
+			end
+		end
+	end
 end
 
 local function classifyColor(col)
@@ -362,8 +1027,8 @@ local function classifyColor(col)
 	return nil
 end
 
-local function getCoolantState(prompt)
-	local p = prompt.Parent
+local function getPartState(inst)
+	local p = inst.Parent
 	local part = (p and p:IsA("BasePart") and p)
 		or (p and p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") and p.Parent)
 		or nil
@@ -389,81 +1054,218 @@ local function getCoolantState(prompt)
 	return "UNKNOWN"
 end
 
-local function triggerPrompt(prompt)
-	if not prompt or not prompt.Parent then return false end
-	local origLos = prompt.RequiresLineOfSight
-	local origHold = prompt.HoldDuration
-	local origDist = prompt.MaxActivationDistance
+local function triggerInteractable(inst, respectHold)
+	if not inst or not inst.Parent then return false end
 
-	pcall(function()
-		prompt.RequiresLineOfSight = false
-		if origDist < SETTINGS.RANGE then
-			prompt.MaxActivationDistance = SETTINGS.RANGE
+	if inst:IsA("ProximityPrompt") then
+		local origLos = inst.RequiresLineOfSight
+		local origHold = inst.HoldDuration
+		local origDist = inst.MaxActivationDistance
+
+		pcall(function()
+			inst.RequiresLineOfSight = false
+			if origDist < SETTINGS.RANGE then
+				inst.MaxActivationDistance = SETTINGS.RANGE
+			end
+		end)
+
+		if respectHold and origHold and origHold > 0.1 then
+			local okHold = pcall(function()
+				inst:InputHoldBegin()
+				task.wait(origHold + 0.15)
+				inst:InputHoldEnd()
+			end)
+			pcall(function() inst.RequiresLineOfSight = origLos end)
+			return okHold
 		end
-	end)
 
-	if type(fireproximityprompt) == "function" then
-		local ok = pcall(fireproximityprompt, prompt)
-		pcall(function() prompt.RequiresLineOfSight = origLos end)
-		if ok then return true end
+		if type(fireproximityprompt) == "function" then
+			local ok = pcall(fireproximityprompt, inst)
+			pcall(function() inst.RequiresLineOfSight = origLos end)
+			if ok then return true end
+		end
+
+		local okFb = pcall(function()
+			inst.HoldDuration = 0
+			inst:InputHoldBegin()
+			task.wait(0.05)
+			inst:InputHoldEnd()
+		end)
+
+		pcall(function()
+			inst.HoldDuration = origHold
+			inst.RequiresLineOfSight = origLos
+		end)
+		return okFb
+	elseif inst:IsA("ClickDetector") then
+		pcall(function()
+			if inst.MaxActivationDistance < SETTINGS.RANGE then
+				inst.MaxActivationDistance = SETTINGS.RANGE
+			end
+		end)
+		if type(fireclickdetector) == "function" then
+			return pcall(fireclickdetector, inst)
+		end
 	end
 
-	local okFb = pcall(function()
-		prompt.HoldDuration = 0
-		prompt:InputHoldBegin()
-		task.wait(0.05)
-		prompt:InputHoldEnd()
-	end)
-
-	pcall(function()
-		prompt.HoldDuration = origHold
-		prompt.RequiresLineOfSight = origLos
-	end)
-
-	return okFb
+	return false
 end
 
-local function refreshIndicator()
-	local onCount = 0
-	local offCount = 0
+--------------------------------------------------------------------
+-- ИНДИКАТОРЫ, ТЕМПЕРАТУРА И РАДАР
+--------------------------------------------------------------------
+local function setBadgeColor(dot, onCount, offCount)
+	if onCount > 0 then
+		dot.BackgroundColor3 = C.dotGreen
+	elseif offCount > 0 then
+		dot.BackgroundColor3 = C.dotRed
+	else
+		dot.BackgroundColor3 = C.dotGrey
+	end
+end
 
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj) then
-			local st = getCoolantState(obj)
-			if st == "ON" then
-				onCount = onCount + 1
-			elseif st == "OFF" then
-				offCount = offCount + 1
+local function readCoreTemperature()
+	for _, lbl in ipairs(cache.tempLabels) do
+		if lbl and lbl.Parent and lbl.Visible then
+			local t = string.match(lbl.Text or "", "^%s*(.-)%s*$")
+			if t ~= "" then
+				return t
+			end
+		end
+	end
+	return nil
+end
+
+local function refreshAllScanners()
+	refreshObjectCache(false)
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local myPos = hrp and hrp.Position
+
+	local coreText = readCoreTemperature()
+	local coreStr = coreText and ("Ядро: " .. coreText) or "Ядро: --"
+	tempLbl.Text = coreStr
+
+	local nearestEnemyDist = nil
+	local nearestEnemyName = nil
+	if myPos then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= player then
+				local sameTeam = (player.Team ~= nil and plr.Team == player.Team)
+				if not sameTeam and plr.Character then
+					local eHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+					local eHum = plr.Character:FindFirstChildOfClass("Humanoid")
+					if eHrp and eHum and eHum.Health > 0 then
+						local d = (eHrp.Position - myPos).Magnitude
+						if d <= SETTINGS.RADAR_RANGE and (not nearestEnemyDist or d < nearestEnemyDist) then
+							nearestEnemyDist = d
+							nearestEnemyName = plr.Name
+						end
+					end
+				end
 			end
 		end
 	end
 
-	if onCount > 0 then
+	local nearestCompDist = nil
+	if myPos then
+		for _, item in ipairs(cache.computers) do
+			if item.inst and item.inst.Parent then
+				local p = getWorldPos(item.inst)
+				if p then
+					local d = (p - myPos).Magnitude
+					if not nearestCompDist or d < nearestCompDist then
+						nearestCompDist = d
+					end
+				end
+			end
+		end
+	end
+
+	local radarPart = nearestEnemyDist
+		and string.format("Враг: %s (%dм)", nearestEnemyName, math.floor(nearestEnemyDist + 0.5))
+		or "Радар: чисто"
+	local compPart = nearestCompDist
+		and string.format("Комп: %dм", math.floor(nearestCompDist + 0.5))
+		or "Комп: нет"
+
+	radarLbl.Text = radarPart .. " • " .. compPart
+	miniHudLbl.Text = coreStr .. " • " .. radarPart
+
+	if nearestEnemyDist and nearestEnemyDist <= SETTINGS.DANGER_DIST then
+		radarLbl.TextColor3 = C.dotRed
+		miniHudLbl.TextColor3 = C.dotRed
+	elseif nearestEnemyDist then
+		radarLbl.TextColor3 = C.warn
+		miniHudLbl.TextColor3 = C.warn
+	else
+		radarLbl.TextColor3 = C.ok
+		miniHudLbl.TextColor3 = C.text
+	end
+
+	local coolOn, coolOff = 0, 0
+	for _, item in ipairs(cache.coolant) do
+		if item.inst and item.inst.Parent then
+			local st = getPartState(item.inst)
+			if st == "ON" then coolOn = coolOn + 1 elseif st == "OFF" then coolOff = coolOff + 1 end
+		end
+	end
+
+	local fwOn, fwOff = 0, 0
+	local rodOn, rodOff = 0, 0
+	local turbOn, turbOff = 0, 0
+	for _, item in ipairs(cache.controlRoom) do
+		if item.inst and item.inst.Parent then
+			local pos = getWorldPos(item.inst)
+			if not myPos or not pos or (pos - myPos).Magnitude <= SETTINGS.RANGE then
+				local st = getPartState(item.inst)
+				if item.cat == "feedwater" then
+					if st == "ON" then fwOn = fwOn + 1 elseif st == "OFF" then fwOff = fwOff + 1 end
+				elseif item.cat == "rods" then
+					if st == "ON" then rodOn = rodOn + 1 elseif st == "OFF" then rodOff = rodOff + 1 end
+				elseif item.cat == "turbines" then
+					if st == "ON" then turbOn = turbOn + 1 elseif st == "OFF" then turbOff = turbOff + 1 end
+				end
+			end
+		end
+	end
+
+	setBadgeColor(dotCool, coolOn, coolOff)
+	setBadgeColor(dotFW, fwOn, fwOff)
+	setBadgeColor(dotRods, rodOn, rodOff)
+	setBadgeColor(dotTurb, turbOn, turbOff)
+
+	if coolOn > 0 then
 		statusDot.BackgroundColor3 = C.dotGreen
-		btnKillCool.Text = string.format("Вырубить (%d)", onCount)
-	elseif offCount > 0 then
+		btnKillCool.Text = string.format("Вырубить (%d)", coolOn)
+	elseif coolOff > 0 then
 		statusDot.BackgroundColor3 = C.dotRed
 		btnKillCool.Text = "Вырубить"
 	else
 		statusDot.BackgroundColor3 = C.dotGrey
 		btnKillCool.Text = "Вырубить"
 	end
+
+	return nearestEnemyDist, nearestEnemyName
 end
 
 local function disableCoolantNow()
+	refreshObjectCache(false)
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local myPos = hrp and hrp.Position
 	local now = tick()
 	local fired = 0
 
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj) then
+	for _, item in ipairs(cache.coolant) do
+		local obj = item.inst
+		if obj and obj.Parent then
 			local pos = getWorldPos(obj)
 			if not myPos or not pos or (pos - myPos).Magnitude <= SETTINGS.RANGE then
-				if getCoolantState(obj) == "ON" and (now - (promptCooldowns[obj] or 0)) > 1.0 then
+				if getPartState(obj) == "ON" and (now - (promptCooldowns[obj] or 0)) > 1.0 then
 					promptCooldowns[obj] = now
-					task.spawn(triggerPrompt, obj)
+					task.spawn(triggerInteractable, obj, false)
 					fired = fired + 1
 				end
 			end
@@ -474,10 +1276,11 @@ local function disableCoolantNow()
 end
 
 local function findCoolantCenter()
+	refreshObjectCache(true)
 	local sum, n = Vector3.zero, 0
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj) then
-			local pos = getWorldPos(obj)
+	for _, item in ipairs(cache.coolant) do
+		if item.inst and item.inst.Parent then
+			local pos = getWorldPos(item.inst)
 			if pos then
 				sum = sum + pos
 				n = n + 1
@@ -487,6 +1290,29 @@ local function findCoolantCenter()
 	return n > 0 and (sum / n) or nil
 end
 
+local function findNearestComputer()
+	refreshObjectCache(true)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local myPos = hrp and hrp.Position
+	local bestItem, bestPos, bestDist = nil, nil, math.huge
+
+	for _, item in ipairs(cache.computers) do
+		if item.inst and item.inst.Parent then
+			local pos = getWorldPos(item.inst)
+			if pos then
+				local d = myPos and (pos - myPos).Magnitude or 0
+				if d < bestDist then
+					bestDist = d
+					bestPos = pos
+					bestItem = item.inst
+				end
+			end
+		end
+	end
+	return bestItem, bestPos
+end
+
 local function setAutoCoolantState(state)
 	autoCoolant = state
 	btnAutoCool.Text = state and "Авто: ВКЛ" or "Авто: ВЫКЛ"
@@ -494,26 +1320,168 @@ local function setAutoCoolantState(state)
 end
 
 --------------------------------------------------------------------
--- СКРЫТАЯ ПОЗИЦИЯ ПОД ЗЕМЛЁЙ И ПОСТЕПЕННОЕ ОТКЛЮЧЕНИЕ
+-- ЦЕЛЕВЫЕ СИСТЕМЫ ПУЛЬТА УПРАВЛЕНИЯ
 --------------------------------------------------------------------
-local function stopAll(skipLift)
+local function findControlRoomCenter()
+	if savedControlRoomPos then
+		return savedControlRoomPos
+	end
+	refreshObjectCache(true)
+	local sum, n = Vector3.zero, 0
+	for _, item in ipairs(cache.controlRoom) do
+		if item.inst and item.inst.Parent then
+			local pos = getWorldPos(item.inst)
+			if pos then
+				sum = sum + pos
+				n = n + 1
+			end
+		end
+	end
+	return n > 0 and (sum / n) or nil
+end
+
+local function executeControlRoomPass(myPos, yieldDelay)
+	refreshObjectCache(false)
+	local steps = 0
+
+	for _, item in ipairs(cache.coolant) do
+		local obj = item.inst
+		if obj and obj.Parent then
+			local pos = getWorldPos(obj)
+			if pos and (not myPos or (pos - myPos).Magnitude <= SETTINGS.RANGE) and getPartState(obj) ~= "OFF" then
+				triggerInteractable(obj, false)
+				steps = steps + 1
+				if yieldDelay and yieldDelay > 0 then task.wait(yieldDelay) end
+			end
+		end
+	end
+
+	local orderCats = {"feedwater", "rods", "turbines"}
+	for _, cat in ipairs(orderCats) do
+		local reps = (cat == "rods") and 2 or 1
+		for _, item in ipairs(cache.controlRoom) do
+			if item.cat == cat and item.inst and item.inst.Parent then
+				local pos = getWorldPos(item.inst)
+				if pos and (not myPos or (pos - myPos).Magnitude <= SETTINGS.RANGE) then
+					if cat == "rods" or getPartState(item.inst) ~= "OFF" then
+						for _ = 1, reps do
+							if item.inst.Parent then
+								triggerInteractable(item.inst, false)
+								steps = steps + 1
+								if yieldDelay and yieldDelay > 0 then task.wait(yieldDelay) end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return steps
+end
+
+local function triggerCategoryStepByStep(catKey, labelName, clicksPerMatch)
+	if chainActive then
+		chainActive = false
+		setStatus("Остановлено", C.muted)
+		return
+	end
+
+	chainActive = true
+	setStatus(labelName .. ": поиск...", C.warn)
+
+	task.spawn(function()
+		refreshObjectCache(true)
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local myPos = hrp and hrp.Position
+		local done = 0
+		local repeats = clicksPerMatch or 1
+
+		for _, item in ipairs(cache.controlRoom) do
+			if not chainActive or not scriptAlive then break end
+			if item.cat == catKey and item.inst and item.inst.Parent then
+				local pos = getWorldPos(item.inst)
+				if pos and (not myPos or (pos - myPos).Magnitude <= SETTINGS.RANGE) then
+					if catKey == "rods" or getPartState(item.inst) ~= "OFF" then
+						for _ = 1, repeats do
+							if not chainActive or not item.inst.Parent then break end
+							triggerInteractable(item.inst, false)
+							done = done + 1
+							setStatus(string.format("%s: шаг %d", labelName, done), C.ok)
+							task.wait(SETTINGS.STEP_DELAY)
+						end
+					end
+				end
+			end
+		end
+
+		chainActive = false
+		setStatus(done == 0 and (labelName .. ": не найдено рядом") or string.format("%s: готово (%d)", labelName, done), done == 0 and C.warn or C.ok)
+	end)
+end
+
+local function runFullControlRoomChain()
+	if chainActive then
+		chainActive = false
+		setStatus("Этап остановлен", C.muted)
+		return
+	end
+
+	chainActive = true
+	setStatus("Запуск этапа...", C.warn)
+
+	task.spawn(function()
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local myPos = hrp and hrp.Position
+		local steps = executeControlRoomPass(myPos, SETTINGS.STEP_DELAY)
+		chainActive = false
+		setStatus(string.format("Этап завершён (%d)", steps), C.ok)
+	end)
+end
+
+--------------------------------------------------------------------
+-- СКРЫТАЯ ПОЗИЦИЯ ПОД ЗЕМЛЁЙ, РОТАЦИЯ И АВТО-ВОЗВРАТ ПОСЛЕ РЕСПАВНА
+--------------------------------------------------------------------
+local function clearResumeState()
+	resumeState.mode = nil
+	resumeState.pos = nil
+	resumeState.autoCool = false
+	resumeState.holdAll = false
+end
+
+local function stopAll(skipLift, keepResume)
 	local wasUnder = underActive
 	local lift = underLiftY
 	underActive = false
 	underLiftY = 0
-	gradualActive = false
+	chainActive = false
+	holdAllSystems = false
+	rotationActive = false
+	autoHackActive = false
 	taskId = taskId + 1
 	setNoClip(false)
-	btnCoolUnder.Text = "Охлаждение (под землю)"
+
+	if not keepResume then
+		clearResumeState()
+	end
+
+	btnCoolUnder.Text = "Охлажд. под землю"
 	btnCoolUnder.BackgroundColor3 = C.purple
-	btnFloorHere.Text = "Под пол (-8.5)"
+	btnFloorHere.Text = "Пульт (под пол)"
 	btnFloorHere.BackgroundColor3 = C.teal
-	btnGradual.BackgroundColor3 = C.panel
+	btnHoldAll.Text = "Авто-саботаж: ВЫКЛ"
+	btnHoldAll.BackgroundColor3 = C.panel
+	btnRotation.Text = "Ротация (Насосы ↔ Пульт): ВЫКЛ"
+	btnRotation.BackgroundColor3 = C.orange
+	btnToComp.Text = "К компу + Взлом"
+	btnToComp.BackgroundColor3 = C.purple
 
 	local char = player.Character
 	if wasUnder and lift > 0 and not skipLift then
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp then
+		if hrp and hrp.Parent then
 			hrp.CFrame = hrp.CFrame + Vector3.new(0, lift, 0)
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
@@ -521,21 +1489,25 @@ local function stopAll(skipLift)
 	end
 end
 
-local function enterUnderground(centerPos, liftOnExit, statusText)
-	stopAll(true)
+local function enterUnderground(centerPos, liftOnExit, statusText, resumeMode)
+	stopAll(true, false)
 	local myId = taskId
+	local targetVec, usedDepth = resolveSafeUndergroundPos(centerPos, getDepth())
 	underActive = true
-	underLiftY = liftOnExit and SETTINGS.UNDER_GROUND_DEPTH or 0
-	setAutoCoolantState(true)
+	underLiftY = liftOnExit and usedDepth or 0
 
-	btnCoolUnder.Text = "Под землёй: ВКЛ"
-	btnCoolUnder.BackgroundColor3 = C.green
+	if resumeMode then
+		resumeState.mode = resumeMode
+		resumeState.pos = centerPos
+		resumeState.autoCool = autoCoolant
+		resumeState.holdAll = holdAllSystems
+	end
 
 	task.spawn(function()
 		local _, hrp, hum = getCharacter()
 		if not hrp or not hum or hum.Health <= 0 then
 			setStatus("Персонаж не готов", C.warn)
-			stopAll(true)
+			stopAll(true, true)
 			return
 		end
 
@@ -543,11 +1515,11 @@ local function enterUnderground(centerPos, liftOnExit, statusText)
 			player:RequestStreamAroundAsync(centerPos, SETTINGS.STREAM_TIMEOUT)
 		end)
 
-		local holdCF = CFrame.new(centerPos - Vector3.new(0, SETTINGS.UNDER_GROUND_DEPTH, 0))
+		local holdCF = CFrame.new(targetVec)
 		setNoClip(true)
 		setStatus(statusText, C.ok)
 
-		while taskId == myId and underActive do
+		while scriptAlive and taskId == myId and underActive do
 			if not hrp.Parent or hum.Health <= 0 then
 				break
 			end
@@ -557,65 +1529,158 @@ local function enterUnderground(centerPos, liftOnExit, statusText)
 			RunService.Heartbeat:Wait()
 		end
 
-		if taskId == myId then
-			stopAll(false)
-			setStatus("Выход из-под земли", C.muted)
+		if scriptAlive and taskId == myId then
+			local died = (not hrp or not hrp.Parent or not hum or hum.Health <= 0)
+			stopAll(died, died)
+			if not died then
+				setStatus("Выход из-под земли", C.muted)
+			end
 		end
 	end)
 end
 
--- Постепенное отключение доступных переключателей рядом (по очереди с паузой)
-local function runGradualShutdown()
-	if gradualActive then
-		gradualActive = false
-		btnGradual.BackgroundColor3 = C.panel
-		setStatus("Постепенное выкл. остановлено", C.muted)
+local function startUndergroundRotation()
+	local coolPos = findCoolantCenter()
+	local crPos = findControlRoomCenter()
+	if not coolPos and not crPos then
+		setStatus("Не прогружены насосы и пульт", C.warn)
 		return
 	end
 
-	gradualActive = true
-	btnGradual.BackgroundColor3 = C.green
-	setStatus("Постепенное выкл...", C.warn)
+	stopAll(true, false)
+	local myId = taskId
+	rotationActive = true
+	underActive = true
+	underLiftY = getDepth()
+	setAutoCoolantState(true)
+	holdAllSystems = true
+
+	resumeState.mode = "rotation"
+	resumeState.pos = nil
+	resumeState.autoCool = true
+	resumeState.holdAll = true
+
+	btnRotation.Text = "Ротация (Насосы ↔ Пульт): ВКЛ"
+	btnRotation.BackgroundColor3 = C.green
+	btnHoldAll.Text = "Авто-саботаж: ВКЛ"
+	btnHoldAll.BackgroundColor3 = C.green
 
 	task.spawn(function()
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local myPos = hrp and hrp.Position
-		local queue = {}
-
-		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
-				local pos = getWorldPos(obj)
-				if pos and (not myPos or (pos - myPos).Magnitude <= SETTINGS.RANGE) then
-					table.insert(queue, obj)
-				end
-			end
+		local _, hrp, hum = getCharacter()
+		if not hrp or not hum or hum.Health <= 0 then
+			stopAll(true, true)
+			return
 		end
 
-		local count = 0
-		for _, inst in ipairs(queue) do
-			if not gradualActive or not inst or not inst.Parent then break end
-			if inst:IsA("ProximityPrompt") then
-				triggerPrompt(inst)
-				count = count + 1
-			elseif inst:IsA("ClickDetector") and type(fireclickdetector) == "function" then
-				pcall(fireclickdetector, inst)
-				count = count + 1
+		setNoClip(true)
+		local targets = {}
+		if coolPos then table.insert(targets, {name = "Насосы", pos = coolPos}) end
+		if crPos then table.insert(targets, {name = "Пульт", pos = crPos}) end
+
+		local idx = 1
+		while scriptAlive and taskId == myId and rotationActive do
+			if not hrp.Parent or hum.Health <= 0 then break end
+
+			local cur = targets[idx]
+			local targetVec, usedDepth = resolveSafeUndergroundPos(cur.pos, getDepth())
+			underLiftY = usedDepth
+			pcall(function()
+				player:RequestStreamAroundAsync(cur.pos, SETTINGS.STREAM_TIMEOUT)
+			end)
+			local holdCF = CFrame.new(targetVec)
+
+			local legStart = tick()
+			while scriptAlive and taskId == myId and rotationActive and (tick() - legStart) < SETTINGS.ROTATION_SEC do
+				if not hrp.Parent or hum.Health <= 0 then break end
+				hrp.CFrame = holdCF
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+
+				local left = math.ceil(SETTINGS.ROTATION_SEC - (tick() - legStart))
+				setStatus(string.format("Ротация: %s (%dс)", cur.name, left), C.ok)
+				RunService.Heartbeat:Wait()
 			end
-			setStatus("Отключено шагов: " .. tostring(count), C.ok)
-			task.wait(SETTINGS.STEP_DELAY)
+
+			idx = idx + 1
+			if idx > #targets then idx = 1 end
 		end
 
-		gradualActive = false
-		btnGradual.BackgroundColor3 = C.panel
-		setStatus("Готово (шагов: " .. tostring(count) .. ")", C.ok)
+		if scriptAlive and taskId == myId then
+			local died = (not hrp or not hrp.Parent or not hum or hum.Health <= 0)
+			stopAll(died, died)
+			if not died then
+				setStatus("Ротация остановлена", C.muted)
+			end
+		end
 	end)
 end
 
--- Фоновый цикл индикатора и авто-отключения охлаждения
+-- Авто-возврат в активный подземный режим после возрождения персонажа
+trackConn(player.CharacterAdded:Connect(function(newChar)
+	if not scriptAlive or not resumeState.mode then return end
+	local hrp = newChar:WaitForChild("HumanoidRootPart", 10)
+	local hum = newChar:WaitForChild("Humanoid", 10)
+	if not hrp or not hum then return end
+
+	task.wait(1.3)
+	if not scriptAlive or not resumeState.mode or hum.Health <= 0 then return end
+
+	local mode = resumeState.mode
+	local savedPos = resumeState.pos
+	if resumeState.autoCool then setAutoCoolantState(true) end
+
+	if mode == "rotation" then
+		setStatus("Респавн: возврат в ротацию...", C.warn)
+		startUndergroundRotation()
+	elseif mode == "coolant" then
+		local pos = findCoolantCenter() or savedPos
+		if pos then
+			enterUnderground(pos, true, "Респавн: под насосы", "coolant")
+			btnCoolUnder.Text = "Под землёй: ВКЛ"
+			btnCoolUnder.BackgroundColor3 = C.green
+		end
+	elseif mode == "control" and savedPos then
+		enterUnderground(savedPos, true, "Респавн: под пульт", "control")
+		btnFloorHere.Text = "Под полом: ВКЛ"
+		btnFloorHere.BackgroundColor3 = C.green
+		if resumeState.holdAll then
+			holdAllSystems = true
+			btnHoldAll.Text = "Авто-саботаж: ВКЛ"
+			btnHoldAll.BackgroundColor3 = C.green
+		end
+	end
+end))
+
+--------------------------------------------------------------------
+-- ФОНОВЫЕ ЦИКЛЫ И АНТИ-AFK
+--------------------------------------------------------------------
+if VirtualUser then
+	trackConn(player.Idled:Connect(function()
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end))
+end
+
 task.spawn(function()
-	while screenGui and screenGui.Parent do
-		pcall(refreshIndicator)
+	while scriptAlive and screenGui and screenGui.Parent do
+		local ok, enemyDist, enemyName = pcall(refreshAllScanners)
+		if ok and autoDiveOnEnemy and not underActive and enemyDist and enemyDist <= SETTINGS.DANGER_DIST then
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				enterUnderground(hrp.Position, true, "Авто-нырок: " .. tostring(enemyName), nil)
+				btnFloorHere.Text = "Под полом: ВКЛ"
+				btnFloorHere.BackgroundColor3 = C.green
+			end
+		end
+		task.wait(SETTINGS.SCAN_INTERVAL)
+	end
+end)
+
+task.spawn(function()
+	while scriptAlive and screenGui and screenGui.Parent do
 		if autoCoolant then
 			local n = disableCoolantNow()
 			if n > 0 then
@@ -626,44 +1691,170 @@ task.spawn(function()
 	end
 end)
 
+task.spawn(function()
+	while scriptAlive and screenGui and screenGui.Parent do
+		if holdAllSystems then
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				local n = executeControlRoomPass(hrp.Position, 0.12)
+				if n > 0 then
+					setStatus("Авто-саботаж: сброс " .. tostring(n), C.ok)
+				end
+			end
+			task.wait(SETTINGS.HOLD_SYSTEMS_SEC)
+		else
+			task.wait(0.4)
+		end
+	end
+end)
+
 --------------------------------------------------------------------
--- КНОПКИ
+-- ПРИВЯЗКА КНОПОК И ГОРЯЧИХ КЛАВИШ
 --------------------------------------------------------------------
+local function toggleFloorHere()
+	if underActive then
+		stopAll(false, false)
+		setStatus("Возврат на пол", C.muted)
+		return
+	end
+	local targetPos = findControlRoomCenter()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local pos = targetPos or (hrp and hrp.Position)
+	if not pos then
+		setStatus("Позиция не найдена", C.warn)
+		return
+	end
+	enterUnderground(pos, true, targetPos and "Пульт (под пол)" or "Под пол здесь", targetPos and "control" or nil)
+	btnFloorHere.Text = "Под полом: ВКЛ"
+	btnFloorHere.BackgroundColor3 = C.green
+end
+
 btnCoolUnder.MouseButton1Click:Connect(function()
 	if underActive then
-		stopAll(false)
+		stopAll(false, false)
 		setStatus("Скрытый режим выключен", C.muted)
 		return
 	end
+	setAutoCoolantState(true)
 	local center = findCoolantCenter()
 	if center then
-		enterUnderground(center, true, "Охлаждение (под землёй)")
+		enterUnderground(center, true, "Охлаждение (под землёй)", "coolant")
+		btnCoolUnder.Text = "Под землёй: ВКЛ"
+		btnCoolUnder.BackgroundColor3 = C.green
 	else
 		local char = player.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		if hrp then
-			enterUnderground(hrp.Position, true, "Под землёй (авто)")
+			enterUnderground(hrp.Position, true, "Под землёй (авто)", "coolant")
+			btnCoolUnder.Text = "Под землёй: ВКЛ"
+			btnCoolUnder.BackgroundColor3 = C.green
 		else
 			setStatus("Охлаждение не прогружено", C.warn)
 		end
 	end
 end)
 
-btnFloorHere.MouseButton1Click:Connect(function()
-	if underActive then
-		stopAll(false)
-		setStatus("Возврат на пол", C.muted)
+btnDepth.MouseButton1Click:Connect(function()
+	depthIndex = depthIndex + 1
+	if depthIndex > #DEPTH_MODES then
+		depthIndex = 1
+	end
+	btnDepth.Text = "Глубина: " .. tostring(getDepth()) .. "м"
+	saveConfig()
+end)
+
+btnRotation.MouseButton1Click:Connect(function()
+	if rotationActive then
+		stopAll(false, false)
+		setStatus("Ротация остановлена", C.muted)
+	else
+		startUndergroundRotation()
+	end
+end)
+
+btnFloorHere.MouseButton1Click:Connect(toggleFloorHere)
+
+btnAutoDive.MouseButton1Click:Connect(function()
+	autoDiveOnEnemy = not autoDiveOnEnemy
+	btnAutoDive.Text = autoDiveOnEnemy and "Авто-нырок: ВКЛ" or "Авто-нырок: ВЫКЛ"
+	btnAutoDive.BackgroundColor3 = autoDiveOnEnemy and C.green or C.panel
+	saveConfig()
+	setStatus(autoDiveOnEnemy and "Авто-нырок при враге ВКЛ" or "Авто-нырок ВЫКЛ", autoDiveOnEnemy and C.ok or C.muted)
+end)
+
+-- Взлом компьютера с удержанием без сбивания шкалы
+btnToComp.MouseButton1Click:Connect(function()
+	if autoHackActive then
+		stopAll(false, false)
+		setStatus("Взлом остановлен", C.muted)
 		return
 	end
+	local compInst, compPos = findNearestComputer()
+	if not compPos or not compInst then
+		setStatus("Рейд-комп не прогружен", C.warn)
+		return
+	end
+	enterUnderground(compPos, true, "Взлом компа (под пол)", nil)
+	autoHackActive = true
+	local myId = taskId
+	btnToComp.Text = "Взлом компа: ВКЛ"
+	btnToComp.BackgroundColor3 = C.green
+
+	task.spawn(function()
+		task.wait(0.35)
+		while scriptAlive and taskId == myId and autoHackActive and compInst.Parent do
+			triggerInteractable(compInst, true)
+			task.wait(1.5)
+		end
+	end)
+end)
+
+btnSaveCR.MouseButton1Click:Connect(function()
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hrp then
 		setStatus("Персонаж не найден", C.warn)
 		return
 	end
-	enterUnderground(hrp.Position, true, "Под полом (-8.5)")
-	btnFloorHere.Text = "Под полом: ВКЛ"
-	btnFloorHere.BackgroundColor3 = C.green
+	savedControlRoomPos = hrp.Position
+	btnSaveCR.Text = "Пульт [OK]"
+	saveConfig()
+	setStatus("Точка пульта сохранена в файл", C.ok)
+end)
+
+btnSaveEsc.MouseButton1Click:Connect(function()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		setStatus("Персонаж не найден", C.warn)
+		return
+	end
+	savedEscapePos = hrp.Position
+	btnSaveEsc.Text = "Отход [OK]"
+	saveConfig()
+	setStatus("Точка отхода сохранена в файл", C.ok)
+end)
+
+btnGoEsc.MouseButton1Click:Connect(function()
+	if not savedEscapePos then
+		setStatus("Сначала нажми 'Задать отход'", C.warn)
+		return
+	end
+	stopAll(true, false)
+	setAutoCoolantState(false)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp then
+		pcall(function()
+			player:RequestStreamAroundAsync(savedEscapePos, SETTINGS.STREAM_TIMEOUT)
+		end)
+		hrp.CFrame = CFrame.new(savedEscapePos + Vector3.new(0, 1.5, 0))
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		setStatus("Эвакуация на точку отхода", C.ok)
+	end
 end)
 
 btnKillCool.MouseButton1Click:Connect(function()
@@ -673,33 +1864,83 @@ end)
 
 btnAutoCool.MouseButton1Click:Connect(function()
 	setAutoCoolantState(not autoCoolant)
+	resumeState.autoCool = autoCoolant
 	setStatus(autoCoolant and "Авто-охлаждение ВКЛ" or "Авто-охлаждение ВЫКЛ", autoCoolant and C.ok or C.muted)
 end)
 
-btnGradual.MouseButton1Click:Connect(runGradualShutdown)
+btnHoldAll.MouseButton1Click:Connect(function()
+	holdAllSystems = not holdAllSystems
+	resumeState.holdAll = holdAllSystems
+	if holdAllSystems then
+		setAutoCoolantState(true)
+	end
+	btnHoldAll.Text = holdAllSystems and "Авто-саботаж: ВКЛ" or "Авто-саботаж: ВЫКЛ"
+	btnHoldAll.BackgroundColor3 = holdAllSystems and C.green or C.panel
+	setStatus(holdAllSystems and "Полный авто-саботаж ВКЛ" or "Авто-саботаж ВЫКЛ", holdAllSystems and C.ok or C.muted)
+end)
+
+btnRodsUp.MouseButton1Click:Connect(function()
+	triggerCategoryStepByStep("rods", "Стержни UP", 3)
+end)
+
+btnFeedwater.MouseButton1Click:Connect(function()
+	triggerCategoryStepByStep("feedwater", "Питат. вода", 1)
+end)
+
+btnTurbines.MouseButton1Click:Connect(function()
+	triggerCategoryStepByStep("turbines", "Турбины", 1)
+end)
+
+btnAllChain.MouseButton1Click:Connect(runFullControlRoomChain)
 
 btnStop.MouseButton1Click:Connect(function()
-	stopAll(false)
+	stopAll(false, false)
 	setAutoCoolantState(false)
 	setStatus("Остановлено", C.muted)
 end)
 
-minBtn.MouseButton1Click:Connect(function()
-	mainFrame.Visible = false
-	openBtn.Visible = true
-end)
+local function setMenuVisible(visible)
+	mainFrame.Visible = visible
+	miniHud.Visible = not visible
+end
 
-openBtn.MouseButton1Click:Connect(function()
-	mainFrame.Visible = true
-	openBtn.Visible = false
-end)
+minBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
+openBtn.MouseButton1Click:Connect(function() setMenuVisible(true) end)
 
-UserInputService.InputBegan:Connect(function(input, processed)
-	if not processed and input.KeyCode == SETTINGS.TOGGLE_KEY then
-		local nextState = not mainFrame.Visible
-		mainFrame.Visible = nextState
-		openBtn.Visible = not nextState
+trackConn(UserInputService.InputBegan:Connect(function(input, processed)
+	if processed or not scriptAlive then return end
+	if input.KeyCode == SETTINGS.TOGGLE_KEY then
+		setMenuVisible(not mainFrame.Visible)
+	elseif input.KeyCode == SETTINGS.PANIC_KEY then
+		if underActive then
+			stopAll(false, false)
+			setStatus("Выход из-под пола [F]", C.muted)
+		else
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				enterUnderground(hrp.Position, true, "Быстрый нырок [F]", nil)
+				btnFloorHere.Text = "Под полом: ВКЛ"
+				btnFloorHere.BackgroundColor3 = C.green
+			end
+		end
 	end
-end)
+end))
 
-print("[Reactor Sabotage] Загружен")
+env.ReactorSabotageCleanup = function()
+	scriptAlive = false
+	stopAll(true, false)
+	for _, c in ipairs(connections) do
+		pcall(function() c:Disconnect() end)
+	end
+	table.clear(connections)
+	pcall(function()
+		TextChatService.OnIncomingMessage = prevChatCallback
+	end)
+	if screenGui and screenGui.Parent then
+		screenGui:Destroy()
+	end
+end
+
+refreshObjectCache(true)
+print("[Reactor Sabotage v6] Загружен успешно")
