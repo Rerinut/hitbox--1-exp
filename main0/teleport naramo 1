@@ -1,9 +1,11 @@
--- Naramato Hub (с внешним и внутренним люком)
+-- Naramato Hub + компактный прозрачный Чат-лог с двусторонним переводом (RU <-> EN)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
@@ -29,6 +31,7 @@ local SETTINGS = {
 	NEXT_PIPE_DELAY = 0.4,
 	STREAM_TIMEOUT = 3,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
+	MAX_CHAT_MESSAGES = 120,
 }
 
 local PIPES = {
@@ -47,9 +50,7 @@ local PIPES = {
 local POINTS = {
 	GEN         = Vector3.new(-1714.53, 133.61, 3343.56),
 	COMM        = Vector3.new(-2708.10, 231.62, 3462.68),
-	BRIDGE      = Vector3.new(-542.85, 118.86, 3561.20),
 	OUTER_HATCH = Vector3.new(-4199.15, 83.73, 3998.44),
-	INNER_HATCH = Vector3.new(-2181.30, 83.90, 5054.00),
 }
 
 local RAID_POINTS = {
@@ -59,9 +60,10 @@ local RAID_POINTS = {
 }
 
 --------------------------------------------------------------------
--- СОСТОЯНИЕ
+-- СОСТОЯНИЕ И ФИЗИКА
 --------------------------------------------------------------------
 local taskId = 0
+local customPoint = nil
 local extraHeightModes = {0, 4, 8}
 local extraHeightIndex = 1
 local noclipConn = nil
@@ -140,7 +142,7 @@ local function equipAnyTool()
 end
 
 --------------------------------------------------------------------
--- ИНТЕРФЕЙС
+-- ИНТЕРФЕЙС (ОСНОВНОЕ ОКНО + КОМПАКТНОЕ ПРОЗРАЧНОЕ ОКНО ЧАТА)
 --------------------------------------------------------------------
 local GUI_NAME = "NaramatoHubGui"
 
@@ -211,12 +213,14 @@ local function addCorner(obj, radius)
 	corner.Parent = obj
 end
 
-local function addStroke(obj, color)
+local function addStroke(obj, color, transparency)
 	local st = Instance.new("UIStroke")
 	st.Color = color or C.stroke
 	st.Thickness = 1
+	st.Transparency = transparency or 0
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Parent = obj
+	return st
 end
 
 local function makeButton(parent, text, size, pos, color, order)
@@ -245,14 +249,46 @@ local function makeRow(parent, height, order)
 	return row
 end
 
+local function makeDraggable(handle, target)
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end)
+end
+
+-- Кнопка разворачивания главного меню
 local openBtn = makeButton(screenGui, "Меню", UDim2.new(0, 76, 0, 30), UDim2.new(0, 20, 0.45, 0), C.bg)
 openBtn.Visible = false
 addStroke(openBtn, C.stroke)
 
+-- Главное окно
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = UDim2.new(0, 275, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 24, 0.14, 0)
+mainFrame.Position = UDim2.new(0, 24, 0.30, 0)
 mainFrame.BackgroundColor3 = C.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
@@ -271,7 +307,7 @@ mainPad.PaddingLeft = UDim.new(0, 10)
 mainPad.PaddingRight = UDim.new(0, 10)
 mainPad.Parent = mainFrame
 
--- Шапка (перетаскиваемая)
+-- Шапка главного окна
 local header = makeRow(mainFrame, 24, 1)
 header.Active = true
 
@@ -287,36 +323,7 @@ titleLabel.Parent = header
 
 local minBtn = makeButton(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
 addStroke(minBtn, C.stroke)
-
-do
-	local dragging = false
-	local dragStart = nil
-	local startPos = nil
-
-	header.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			dragStart = input.Position
-			startPos = mainFrame.Position
-		end
-	end)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - dragStart
-			mainFrame.Position = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + delta.X,
-				startPos.Y.Scale, startPos.Y.Offset + delta.Y
-			)
-		end
-	end)
-
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = false
-		end
-	end)
-end
+makeDraggable(header, mainFrame)
 
 -- Статус
 local statusBox = Instance.new("Frame")
@@ -354,20 +361,25 @@ local rowQuick1 = makeRow(mainFrame, 30, 4)
 local btnGen = makeButton(rowQuick1, "Генератор", UDim2.new(0.5, -3, 1, 0), nil, C.purple)
 local btnComm = makeButton(rowQuick1, "Коммуникация", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
 
-local rowQuick2 = makeRow(mainFrame, 30, 5)
-local btnBridge = makeButton(rowQuick2, "1. Мост", UDim2.new(0.5, -3, 1, 0), nil, C.purple)
-local btnOuterHatch = makeButton(rowQuick2, "Внешний люк", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
+local btnOuterHatch = makeButton(mainFrame, "Внешний люк", UDim2.new(1, 0, 0, 30), nil, C.purple, 5)
 
-local btnInnerHatch = makeButton(mainFrame, "Внутренний люк", UDim2.new(1, 0, 0, 30), nil, C.purple, 6)
+-- Своя безопасная точка
+local rowCustom = makeRow(mainFrame, 30, 6)
+local btnSavePoint = makeButton(rowCustom, "Задать точку", UDim2.new(0.5, -3, 1, 0), nil, C.teal)
+local btnCustomTP = makeButton(rowCustom, "Своя точка", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
 
 -- Доп. высота для машины
-local btnHeight = makeButton(mainFrame, "Доп. высота ТП: +0", UDim2.new(1, 0, 0, 28), nil, C.teal, 7)
+local btnHeight = makeButton(mainFrame, "Доп. высота ТП: +0", UDim2.new(1, 0, 0, 28), nil, C.panel, 7)
+addStroke(btnHeight, C.stroke)
+
+-- Кнопка окна чата
+local btnChatToggle = makeButton(mainFrame, "Окно чата", UDim2.new(1, 0, 0, 30), nil, C.teal, 8)
 
 -- Рейд база (раскрывающаяся)
-local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 8)
+local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 9)
 
 local raidFrame = Instance.new("Frame")
-raidFrame.LayoutOrder = 9
+raidFrame.LayoutOrder = 10
 raidFrame.Size = UDim2.new(1, 0, 0, 40)
 raidFrame.BackgroundColor3 = C.panel
 raidFrame.BorderSizePixel = 0
@@ -390,10 +402,10 @@ raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
 raidLayout.Parent = raidFrame
 
 -- Список труб (раскрывающийся)
-local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 10)
+local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 11)
 
 local pipesFrame = Instance.new("ScrollingFrame")
-pipesFrame.LayoutOrder = 11
+pipesFrame.LayoutOrder = 12
 pipesFrame.Size = UDim2.new(1, 0, 0, 145)
 pipesFrame.BackgroundColor3 = C.panel
 pipesFrame.BorderSizePixel = 0
@@ -416,6 +428,432 @@ local pipesLayout = Instance.new("UIListLayout")
 pipesLayout.Padding = UDim.new(0, 4)
 pipesLayout.SortOrder = Enum.SortOrder.LayoutOrder
 pipesLayout.Parent = pipesFrame
+
+--------------------------------------------------------------------
+-- КОМПАКТНОЕ ПРОЗРАЧНОЕ ОКНО ЧАТ-ЛОГА
+--------------------------------------------------------------------
+local alphaModes = {0.55, 0.82, 0.20}
+local alphaIndex = 1
+
+local chatFrame = Instance.new("Frame")
+chatFrame.Size = UDim2.new(0, 325, 0, 195)
+chatFrame.Position = UDim2.new(0, 14, 0, 52)
+chatFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+chatFrame.BackgroundTransparency = alphaModes[alphaIndex]
+chatFrame.BorderSizePixel = 0
+chatFrame.Visible = false
+chatFrame.Parent = screenGui
+addCorner(chatFrame, 8)
+local chatFrameStroke = addStroke(chatFrame, C.stroke, 0.6)
+
+local chatHeader = Instance.new("Frame")
+chatHeader.Size = UDim2.new(1, -12, 0, 22)
+chatHeader.Position = UDim2.new(0, 6, 0, 4)
+chatHeader.BackgroundTransparency = 1
+chatHeader.Active = true
+chatHeader.Parent = chatFrame
+
+local chatTitle = Instance.new("TextLabel")
+chatTitle.Size = UDim2.new(1, -174, 1, 0)
+chatTitle.BackgroundTransparency = 1
+chatTitle.Text = "Чат-лог"
+chatTitle.TextColor3 = C.muted
+chatTitle.TextStrokeTransparency = 0.6
+chatTitle.Font = Enum.Font.GothamBold
+chatTitle.TextSize = 11
+chatTitle.TextXAlignment = Enum.TextXAlignment.Left
+chatTitle.Parent = chatHeader
+
+local function makeSubtleBtn(parent, text, size, pos, textColor)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = pos
+	b.BackgroundColor3 = C.panel
+	b.BackgroundTransparency = 0.45
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.TextColor3 = textColor or C.text
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 10
+	b.Parent = parent
+	addCorner(b, 5)
+	return b
+end
+
+local chatTransBtn = makeSubtleBtn(chatHeader, "RU:ВКЛ", UDim2.new(0, 50, 0, 20), UDim2.new(1, -169, 0, 1), C.ok)
+local chatAlphaBtn = makeSubtleBtn(chatHeader, "Прозр.", UDim2.new(0, 46, 0, 20), UDim2.new(1, -116, 0, 1), C.text)
+local chatClearBtn = makeSubtleBtn(chatHeader, "Очист.", UDim2.new(0, 44, 0, 20), UDim2.new(1, -67, 0, 1), C.muted)
+local chatCloseBtn = makeSubtleBtn(chatHeader, "X", UDim2.new(0, 20, 0, 20), UDim2.new(1, -20, 0, 1), C.muted)
+makeDraggable(chatHeader, chatFrame)
+
+local chatScroll = Instance.new("ScrollingFrame")
+chatScroll.Size = UDim2.new(1, -12, 1, -61)
+chatScroll.Position = UDim2.new(0, 6, 0, 29)
+chatScroll.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
+chatScroll.BackgroundTransparency = 0.72
+chatScroll.BorderSizePixel = 0
+chatScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+chatScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+chatScroll.ScrollBarThickness = 3
+chatScroll.ScrollBarImageTransparency = 0.45
+chatScroll.Parent = chatFrame
+addCorner(chatScroll, 6)
+
+local chatScrollPad = Instance.new("UIPadding")
+chatScrollPad.PaddingTop = UDim.new(0, 4)
+chatScrollPad.PaddingBottom = UDim.new(0, 4)
+chatScrollPad.PaddingLeft = UDim.new(0, 6)
+chatScrollPad.PaddingRight = UDim.new(0, 6)
+chatScrollPad.Parent = chatScroll
+
+local chatScrollLayout = Instance.new("UIListLayout")
+chatScrollLayout.Padding = UDim.new(0, 2)
+chatScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
+chatScrollLayout.Parent = chatScroll
+
+-- Нижняя строка ввода (RU -> EN)
+local inputRow = Instance.new("Frame")
+inputRow.Size = UDim2.new(1, -12, 0, 24)
+inputRow.Position = UDim2.new(0, 6, 1, -28)
+inputRow.BackgroundTransparency = 1
+inputRow.Parent = chatFrame
+
+local ruInputBox = Instance.new("TextBox")
+ruInputBox.Size = UDim2.new(1, -46, 1, 0)
+ruInputBox.Position = UDim2.new(0, 0, 0, 0)
+ruInputBox.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
+ruInputBox.BackgroundTransparency = 0.45
+ruInputBox.BorderSizePixel = 0
+ruInputBox.Text = ""
+ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
+ruInputBox.PlaceholderColor3 = C.muted
+ruInputBox.TextColor3 = C.text
+ruInputBox.Font = Enum.Font.Gotham
+ruInputBox.TextSize = 11
+ruInputBox.TextXAlignment = Enum.TextXAlignment.Left
+ruInputBox.ClearTextOnFocus = false
+ruInputBox.Parent = inputRow
+addCorner(ruInputBox, 5)
+addStroke(ruInputBox, C.stroke, 0.6)
+
+local inputPad = Instance.new("UIPadding")
+inputPad.PaddingLeft = UDim.new(0, 6)
+inputPad.PaddingRight = UDim.new(0, 6)
+inputPad.Parent = ruInputBox
+
+local sendEnBtn = makeSubtleBtn(inputRow, "EN", UDim2.new(0, 42, 1, 0), UDim2.new(1, -42, 0, 0), C.ok)
+
+--------------------------------------------------------------------
+-- ЛОГИКА ЧАТ-ЛОГА И ДВУСТОРОННЕГО ПЕРЕВОДА
+--------------------------------------------------------------------
+local messageItems = {}
+local recentMap = {}
+local translationCache = {}
+local translateEnabled = true
+local msgCounter = 0
+
+local function escapeRich(str)
+	str = tostring(str or "")
+	str = string.gsub(str, "&", "&amp;")
+	str = string.gsub(str, "<", "&lt;")
+	str = string.gsub(str, ">", "&gt;")
+	return str
+end
+
+local function colorToHex(color)
+	return string.format(
+		"#%02X%02X%02X",
+		math.clamp(math.floor(color.R * 255), 0, 255),
+		math.clamp(math.floor(color.G * 255), 0, 255),
+		math.clamp(math.floor(color.B * 255), 0, 255)
+	)
+end
+
+local function needsTranslationToRu(str)
+	if string.match(str, "[A-Za-z]") then
+		return true
+	end
+	for b1 in string.gmatch(str, "([\194-\244])[\128-\191]") do
+		local byte1 = string.byte(b1)
+		if byte1 ~= 208 and byte1 ~= 209 then
+			return true
+		end
+	end
+	return false
+end
+
+local function translateText(text, sourceLang, targetLang)
+	local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
+	if translationCache[cacheKey] then
+		return translationCache[cacheKey]
+	end
+
+	local encoded = HttpService:UrlEncode(text)
+	local url = string.format(
+		"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
+		sourceLang,
+		targetLang,
+		encoded
+	)
+
+	local ok, raw = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if not ok or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+
+	local okJson, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okJson or type(data) ~= "table" or type(data[1]) ~= "table" then
+		return nil
+	end
+
+	local parts = {}
+	for _, seg in ipairs(data[1]) do
+		if type(seg) == "table" and seg[1] ~= nil then
+			table.insert(parts, tostring(seg[1]))
+		end
+	end
+
+	local translated = table.concat(parts, "")
+	if translated == "" then
+		return nil
+	end
+
+	translationCache[cacheKey] = translated
+	return translated
+end
+
+local function sendToGameChat(msg)
+	local sent = false
+	pcall(function()
+		local TextChatService = game:GetService("TextChatService")
+		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+			local channels = TextChatService:FindFirstChild("TextChannels")
+			local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:GetChildren()[1])
+			if general and general:IsA("TextChannel") then
+				general:SendAsync(msg)
+				sent = true
+			end
+		end
+	end)
+
+	if not sent then
+		pcall(function()
+			local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+			local sayMsg = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
+			if sayMsg and sayMsg:IsA("RemoteEvent") then
+				sayMsg:FireServer(msg, "All")
+				sent = true
+			end
+		end)
+	end
+
+	return sent
+end
+
+local function scrollChatBottom()
+	task.defer(function()
+		if chatScroll and chatScroll.Parent then
+			local maxY = math.max(0, chatScroll.AbsoluteCanvasSize.Y - chatScroll.AbsoluteWindowSize.Y)
+			chatScroll.CanvasPosition = Vector2.new(0, maxY + 40)
+		end
+	end)
+end
+
+local function addChatLog(senderName, text, teamName, teamColor, channelTag)
+	if not text or text == "" then return end
+
+	local now = tick()
+	local dedupKey = string.lower(tostring(senderName)) .. "|" .. tostring(text)
+	if recentMap[dedupKey] and (now - recentMap[dedupKey]) < 1.5 then
+		return
+	end
+	recentMap[dedupKey] = now
+
+	msgCounter = msgCounter + 1
+	local timeStr = os.date("%H:%M")
+	local nameHex = teamColor and colorToHex(teamColor) or "#7DD3FC"
+	local tagStr = ""
+
+	if channelTag and channelTag ~= "" and channelTag ~= "All" and channelTag ~= "RBXGeneral" then
+		tagStr = string.format('<font color="#FBBF24">[%s]</font> ', escapeRich(channelTag))
+	end
+
+	local teamStr = ""
+	if teamName and teamName ~= "" then
+		teamStr = string.format('<font color="%s">[%s]</font> ', nameHex, escapeRich(teamName))
+	end
+
+	local baseLine = string.format(
+		'<font color="#94A3B8">[%s]</font> %s%s<font color="%s"><b>%s</b></font>: %s',
+		timeStr,
+		tagStr,
+		teamStr,
+		nameHex,
+		escapeRich(senderName),
+		escapeRich(text)
+	)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.LayoutOrder = msgCounter
+	lbl.Size = UDim2.new(1, -4, 0, 0)
+	lbl.AutomaticSize = Enum.AutomaticSize.Y
+	lbl.BackgroundTransparency = 1
+	lbl.RichText = true
+	lbl.TextWrapped = true
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextYAlignment = Enum.TextYAlignment.Top
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 11
+	lbl.TextColor3 = C.text
+	lbl.TextStrokeTransparency = 0.55
+	lbl.Text = baseLine
+	lbl.Parent = chatScroll
+
+	table.insert(messageItems, lbl)
+	if #messageItems > SETTINGS.MAX_CHAT_MESSAGES then
+		local oldest = table.remove(messageItems, 1)
+		if oldest then oldest:Destroy() end
+	end
+
+	scrollChatBottom()
+
+	if translateEnabled and needsTranslationToRu(text) then
+		task.spawn(function()
+			local translated = translateText(text, "auto", "ru")
+			if translated and lbl and lbl.Parent then
+				if string.lower(translated) ~= string.lower(text) then
+					lbl.Text = baseLine .. string.format('\n<font color="#86EFAC">↳ %s</font>', escapeRich(translated))
+					scrollChatBottom()
+				end
+			end
+		end)
+	end
+end
+
+local function submitRussianToEnglish()
+	local rawText = string.match(ruInputBox.Text or "", "^%s*(.-)%s*$")
+	if rawText == "" then return end
+
+	ruInputBox.Text = ""
+	ruInputBox.PlaceholderText = "Перевод на EN..."
+
+	task.spawn(function()
+		local enText = translateText(rawText, "ru", "en")
+		if not enText then
+			ruInputBox.PlaceholderText = "Ошибка перевода"
+			task.wait(1.8)
+			if ruInputBox and ruInputBox.Parent then
+				ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
+			end
+			return
+		end
+
+		if type(setclipboard) == "function" then
+			pcall(setclipboard, enText)
+		end
+
+		local sent = sendToGameChat(enText)
+		if ruInputBox and ruInputBox.Parent then
+			ruInputBox.PlaceholderText = (sent and "Отправлено: " or "Скопировано: ") .. enText
+			task.wait(2.4)
+			if ruInputBox and ruInputBox.Parent then
+				ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
+			end
+		end
+	end)
+end
+
+ruInputBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then
+		submitRussianToEnglish()
+	end
+end)
+
+sendEnBtn.MouseButton1Click:Connect(submitRussianToEnglish)
+
+local function hookPlayerChat(plr)
+	plr.Chatted:Connect(function(msg, recipient)
+		local teamName = plr.Team and plr.Team.Name or nil
+		local teamColor = plr.Team and plr.Team.TeamColor.Color or nil
+		local tag = recipient and ("ЛС -> " .. recipient.Name) or nil
+		addChatLog(plr.Name, msg, teamName, teamColor, tag)
+	end)
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	hookPlayerChat(plr)
+end
+Players.PlayerAdded:Connect(hookPlayerChat)
+
+pcall(function()
+	local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+	local onMessage = chatEvents and chatEvents:FindFirstChild("OnMessageDoneFiltering")
+	if onMessage and onMessage:IsA("RemoteEvent") then
+		onMessage.OnClientEvent:Connect(function(data, channelName)
+			if type(data) ~= "table" then return end
+			local sender = data.FromSpeaker or "Unknown"
+			local plr = Players:FindFirstChild(sender)
+			local teamName = plr and plr.Team and plr.Team.Name or nil
+			local teamColor = plr and plr.Team and plr.Team.TeamColor.Color or nil
+			addChatLog(sender, data.Message or "", teamName, teamColor, channelName or data.OriginalChannel)
+		end)
+	end
+end)
+
+pcall(function()
+	local TextChatService = game:GetService("TextChatService")
+	TextChatService.MessageReceived:Connect(function(textChatMessage)
+		local src = textChatMessage.TextSource
+		local plr = src and Players:GetPlayerByUserId(src.UserId) or nil
+		local sender = plr and plr.Name or (src and src.Name) or "Система"
+		local teamName = plr and plr.Team and plr.Team.Name or nil
+		local teamColor = plr and plr.Team and plr.Team.TeamColor.Color or nil
+		local channel = textChatMessage.TextChannel and textChatMessage.TextChannel.Name or nil
+		addChatLog(sender, textChatMessage.Text or "", teamName, teamColor, channel)
+	end)
+end)
+
+local function setChatVisible(state)
+	chatFrame.Visible = state
+	btnChatToggle.Text = state and "Окно чата [открыто]" or "Окно чата"
+end
+
+btnChatToggle.MouseButton1Click:Connect(function()
+	setChatVisible(not chatFrame.Visible)
+end)
+
+chatCloseBtn.MouseButton1Click:Connect(function()
+	setChatVisible(false)
+end)
+
+chatTransBtn.MouseButton1Click:Connect(function()
+	translateEnabled = not translateEnabled
+	chatTransBtn.Text = translateEnabled and "RU:ВКЛ" or "RU:ВЫКЛ"
+	chatTransBtn.TextColor3 = translateEnabled and C.ok or C.muted
+end)
+
+chatAlphaBtn.MouseButton1Click:Connect(function()
+	alphaIndex = alphaIndex + 1
+	if alphaIndex > #alphaModes then
+		alphaIndex = 1
+	end
+	local a = alphaModes[alphaIndex]
+	chatFrame.BackgroundTransparency = a
+	chatScroll.BackgroundTransparency = math.min(0.92, a + 0.17)
+	chatFrameStroke.Transparency = math.min(0.9, a + 0.05)
+end)
+
+chatClearBtn.MouseButton1Click:Connect(function()
+	for _, lbl in ipairs(messageItems) do
+		if lbl then lbl:Destroy() end
+	end
+	table.clear(messageItems)
+	table.clear(recentMap)
+end)
 
 --------------------------------------------------------------------
 -- ЛОГИКА ТЕЛЕПОРТА И ТРУБ
@@ -565,7 +1003,7 @@ local function startPipeList(list)
 end
 
 --------------------------------------------------------------------
--- КНОПКИ
+-- КНОПКИ ГЛАВНОГО МЕНЮ
 --------------------------------------------------------------------
 for i, pt in ipairs(RAID_POINTS) do
 	local b = makeButton(raidFrame, pt.name, UDim2.new(1 / 3, -4, 1, 0), nil, C.bg, i)
@@ -599,16 +1037,36 @@ btnComm.MouseButton1Click:Connect(function()
 	startQuickTP(POINTS.COMM, "Коммуникация")
 end)
 
-btnBridge.MouseButton1Click:Connect(function()
-	startQuickTP(POINTS.BRIDGE, "Мост")
-end)
-
 btnOuterHatch.MouseButton1Click:Connect(function()
 	startQuickTP(POINTS.OUTER_HATCH, "Внешний люк")
 end)
 
-btnInnerHatch.MouseButton1Click:Connect(function()
-	startQuickTP(POINTS.INNER_HATCH, "Внутренний люк")
+btnSavePoint.MouseButton1Click:Connect(function()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		setStatus("Персонаж не найден", C.warn)
+		return
+	end
+
+	customPoint = hrp.Position
+	local fmt = string.format("Vector3.new(%.2f, %.2f, %.2f)", customPoint.X, customPoint.Y, customPoint.Z)
+	print("[Naramato Safe Point] " .. fmt)
+
+	if type(setclipboard) == "function" then
+		pcall(setclipboard, fmt)
+		setStatus("Точка сохранена и скопирована", C.ok)
+	else
+		setStatus("Точка сохранена (см. F9)", C.ok)
+	end
+end)
+
+btnCustomTP.MouseButton1Click:Connect(function()
+	if not customPoint then
+		setStatus("Сначала нажми 'Задать точку'", C.warn)
+		return
+	end
+	startQuickTP(customPoint, "Своя точка")
 end)
 
 btnHeight.MouseButton1Click:Connect(function()
@@ -643,4 +1101,4 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	end
 end)
 
-print("[Naramato Hub] Загружен успешно")
+print("[Naramato Hub + Compact ChatLog] Загружен успешно")
