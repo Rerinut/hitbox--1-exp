@@ -1,1 +1,640 @@
+-- Naramato Hub (написан с нуля)
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
 
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+while not player do
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	player = Players.LocalPlayer
+end
+
+--------------------------------------------------------------------
+-- НАСТРОЙКИ И ТОЧКИ
+--------------------------------------------------------------------
+local SETTINGS = {
+	HOLD_TIME = 5.0,
+	HOLD_STEP = 0.08,
+	PIPE_OFFSET_Y = 0.5,
+	PIPE_LOOP_STEP = 0.04,
+	STABILIZE_TIME = 0.8,
+	MAX_DIST = 4.5,
+	JIGGLE = 0.25,
+	HIT_DELAY = 0.35,
+	MIN_DAMAGE = 0.1,
+	NEXT_PIPE_DELAY = 0.4,
+	STREAM_TIMEOUT = 3,
+	TOGGLE_KEY = Enum.KeyCode.RightControl,
+}
+
+local PIPES = {
+	{id = 1,  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
+	{id = 2,  pos = Vector3.new(-3960.26, 106.50, 5281.30)},
+	{id = 3,  pos = Vector3.new(-3671.71, 93.50, 5389.35)},
+	{id = 4,  pos = Vector3.new(-3616.63, 93.50, 5278.25)},
+	{id = 5,  pos = Vector3.new(-3419.04, 93.50, 5230.96)},
+	{id = 6,  pos = Vector3.new(-3470.64, 93.50, 5412.19)},
+	{id = 7,  pos = Vector3.new(-3425.63, 95.00, 5463.00)},
+	{id = 8,  pos = Vector3.new(-3527.75, 93.50, 5588.77)},
+	{id = 9,  pos = Vector3.new(-3464.73, 110.50, 5665.48)},
+	{id = 10, pos = Vector3.new(-3568.99, 93.50, 5742.89)},
+}
+
+local POINTS = {
+	GEN    = Vector3.new(-1714.53, 133.61, 3343.56),
+	COMM   = Vector3.new(-2708.10, 231.62, 3462.68),
+	BRIDGE = Vector3.new(-542.85, 118.86, 3561.20),
+	HATCH  = Vector3.new(-4199.15, 83.73, 3998.44),
+}
+
+local RAID_POINTS = {
+	{name = "Точка A", pos = Vector3.new(-1174.84, 170.09, 204.05)},
+	{name = "Точка B", pos = Vector3.new(-843.49, 159.92, 203.11)},
+	{name = "Точка C", pos = Vector3.new(-518.74, 175.43, 230.00)},
+}
+
+--------------------------------------------------------------------
+-- СОСТОЯНИЕ
+--------------------------------------------------------------------
+local taskId = 0
+local extraHeightModes = {0, 4, 8}
+local extraHeightIndex = 1
+local noclipConn = nil
+local savedCollide = {}
+
+local function setNoClip(enabled)
+	if noclipConn then
+		noclipConn:Disconnect()
+		noclipConn = nil
+	end
+
+	if enabled then
+		noclipConn = RunService.Stepped:Connect(function()
+			local char = player.Character
+			if not char then return end
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					if part.CanCollide then
+						savedCollide[part] = true
+						part.CanCollide = false
+					end
+					part.CanTouch = true
+				end
+			end
+		end)
+	else
+		for part in pairs(savedCollide) do
+			if part and part.Parent then
+				part.CanCollide = true
+			end
+		end
+		table.clear(savedCollide)
+	end
+end
+
+local function stopAll()
+	taskId = taskId + 1
+	setNoClip(false)
+end
+
+local function getCharacter()
+	local char = player.Character or player.CharacterAdded:Wait()
+	local hrp = char:WaitForChild("HumanoidRootPart", 10)
+	local hum = char:WaitForChild("Humanoid", 10)
+	return char, hrp, hum
+end
+
+local function waitAlive(myId)
+	while taskId == myId do
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hrp and hum and hum.Health > 0 then
+			task.wait(1.2)
+			return true
+		end
+		task.wait(0.25)
+	end
+	return false
+end
+
+local function equipAnyTool()
+	local char = player.Character
+	if not char then return nil end
+
+	local equipped = char:FindFirstChildOfClass("Tool")
+	if equipped then return equipped end
+
+	local bp = player:FindFirstChild("Backpack")
+	local tool = bp and bp:FindFirstChildOfClass("Tool")
+	if tool then
+		tool.Parent = char
+		return tool
+	end
+	return nil
+end
+
+--------------------------------------------------------------------
+-- ИНТЕРФЕЙС
+--------------------------------------------------------------------
+local GUI_NAME = "NaramatoHubGui"
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 9999
+screenGui.IgnoreGuiInset = true
+
+local function mountGui(gui)
+	if type(gethui) == "function" then
+		local ok, container = pcall(gethui)
+		if ok and container then
+			local old = container:FindFirstChild(GUI_NAME)
+			if old then old:Destroy() end
+			if pcall(function() gui.Parent = container end) then
+				return true
+			end
+		end
+	end
+
+	local okCore, coreGui = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if okCore and coreGui then
+		local old = coreGui:FindFirstChild(GUI_NAME)
+		if old then old:Destroy() end
+		if pcall(function() gui.Parent = coreGui end) then
+			return true
+		end
+	end
+
+	local pg = player:WaitForChild("PlayerGui", 15)
+	if pg then
+		local old = pg:FindFirstChild(GUI_NAME)
+		if old then old:Destroy() end
+		gui.Parent = pg
+		return true
+	end
+
+	return false
+end
+
+if not mountGui(screenGui) then
+	warn("[Naramato] Не удалось создать интерфейс")
+	return
+end
+
+local C = {
+	bg = Color3.fromRGB(22, 24, 30),
+	panel = Color3.fromRGB(32, 35, 44),
+	stroke = Color3.fromRGB(52, 58, 72),
+	text = Color3.fromRGB(240, 242, 246),
+	muted = Color3.fromRGB(160, 166, 180),
+	green = Color3.fromRGB(40, 145, 78),
+	red = Color3.fromRGB(185, 55, 55),
+	blue = Color3.fromRGB(48, 108, 195),
+	purple = Color3.fromRGB(88, 66, 152),
+	orange = Color3.fromRGB(175, 92, 38),
+	teal = Color3.fromRGB(36, 130, 148),
+	warn = Color3.fromRGB(255, 198, 72),
+	ok = Color3.fromRGB(86, 218, 128),
+}
+
+local function addCorner(obj, radius)
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, radius or 8)
+	corner.Parent = obj
+end
+
+local function addStroke(obj, color)
+	local st = Instance.new("UIStroke")
+	st.Color = color or C.stroke
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = obj
+end
+
+local function makeButton(parent, text, size, pos, color, order)
+	local btn = Instance.new("TextButton")
+	btn.Size = size
+	if pos then btn.Position = pos end
+	if order then btn.LayoutOrder = order end
+	btn.BackgroundColor3 = color
+	btn.BorderSizePixel = 0
+	btn.Text = text
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.AutoButtonColor = true
+	btn.Parent = parent
+	addCorner(btn, 7)
+	return btn
+end
+
+local function makeRow(parent, height, order)
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, 0, 0, height)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+	return row
+end
+
+local openBtn = makeButton(screenGui, "Меню", UDim2.new(0, 76, 0, 30), UDim2.new(0, 20, 0.45, 0), C.bg)
+openBtn.Visible = false
+addStroke(openBtn, C.stroke)
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 275, 0, 0)
+mainFrame.AutomaticSize = Enum.AutomaticSize.Y
+mainFrame.Position = UDim2.new(0, 24, 0.16, 0)
+mainFrame.BackgroundColor3 = C.bg
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+addCorner(mainFrame, 10)
+addStroke(mainFrame, C.stroke)
+
+local mainLayout = Instance.new("UIListLayout")
+mainLayout.Padding = UDim.new(0, 6)
+mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
+mainLayout.Parent = mainFrame
+
+local mainPad = Instance.new("UIPadding")
+mainPad.PaddingTop = UDim.new(0, 10)
+mainPad.PaddingBottom = UDim.new(0, 10)
+mainPad.PaddingLeft = UDim.new(0, 10)
+mainPad.PaddingRight = UDim.new(0, 10)
+mainPad.Parent = mainFrame
+
+-- Шапка (перетаскиваемая)
+local header = makeRow(mainFrame, 24, 1)
+header.Active = true
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -28, 1, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "Naramato Hub"
+titleLabel.TextColor3 = C.text
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 14
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = header
+
+local minBtn = makeButton(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
+addStroke(minBtn, C.stroke)
+
+-- Перетаскивание окна за шапку
+do
+	local dragging = false
+	local dragStart = nil
+	local startPos = nil
+
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = mainFrame.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			mainFrame.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end)
+end
+
+-- Статус
+local statusBox = Instance.new("Frame")
+statusBox.LayoutOrder = 2
+statusBox.Size = UDim2.new(1, 0, 0, 28)
+statusBox.BackgroundColor3 = C.panel
+statusBox.BorderSizePixel = 0
+statusBox.Parent = mainFrame
+addCorner(statusBox, 7)
+addStroke(statusBox, C.stroke)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -14, 1, 0)
+statusLabel.Position = UDim2.new(0, 7, 0, 0)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Готов"
+statusLabel.TextColor3 = C.muted
+statusLabel.Font = Enum.Font.GothamMedium
+statusLabel.TextSize = 12
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = statusBox
+
+local function setStatus(text, color)
+	statusLabel.Text = text
+	statusLabel.TextColor3 = color or C.text
+end
+
+-- Управление трубами
+local rowActions = makeRow(mainFrame, 30, 3)
+local btnAllPipes = makeButton(rowActions, "Все трубы", UDim2.new(0.65, -3, 1, 0), nil, C.green)
+local btnStop = makeButton(rowActions, "Стоп", UDim2.new(0.35, -3, 1, 0), UDim2.new(0.65, 3, 0, 0), C.red)
+
+-- Быстрые точки
+local rowQuick1 = makeRow(mainFrame, 30, 4)
+local btnGen = makeButton(rowQuick1, "Генератор", UDim2.new(0.5, -3, 1, 0), nil, C.purple)
+local btnComm = makeButton(rowQuick1, "Коммуникация", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
+
+local rowQuick2 = makeRow(mainFrame, 30, 5)
+local btnBridge = makeButton(rowQuick2, "1. Мост", UDim2.new(0.5, -3, 1, 0), nil, C.purple)
+local btnHatch = makeButton(rowQuick2, "2. Люк", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
+
+-- Доп. высота для машины
+local btnHeight = makeButton(mainFrame, "Доп. высота ТП: +0", UDim2.new(1, 0, 0, 28), nil, C.teal, 6)
+
+-- Рейд база (раскрывающаяся)
+local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 7)
+
+local raidFrame = Instance.new("Frame")
+raidFrame.LayoutOrder = 8
+raidFrame.Size = UDim2.new(1, 0, 0, 40)
+raidFrame.BackgroundColor3 = C.panel
+raidFrame.BorderSizePixel = 0
+raidFrame.Visible = false
+raidFrame.Parent = mainFrame
+addCorner(raidFrame, 7)
+addStroke(raidFrame, C.stroke)
+
+local raidPad = Instance.new("UIPadding")
+raidPad.PaddingTop = UDim.new(0, 6)
+raidPad.PaddingBottom = UDim.new(0, 6)
+raidPad.PaddingLeft = UDim.new(0, 6)
+raidPad.PaddingRight = UDim.new(0, 6)
+raidPad.Parent = raidFrame
+
+local raidLayout = Instance.new("UIListLayout")
+raidLayout.FillDirection = Enum.FillDirection.Horizontal
+raidLayout.Padding = UDim.new(0, 6)
+raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
+raidLayout.Parent = raidFrame
+
+-- Список труб (раскрывающийся)
+local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 9)
+
+local pipesFrame = Instance.new("ScrollingFrame")
+pipesFrame.LayoutOrder = 10
+pipesFrame.Size = UDim2.new(1, 0, 0, 145)
+pipesFrame.BackgroundColor3 = C.panel
+pipesFrame.BorderSizePixel = 0
+pipesFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+pipesFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+pipesFrame.ScrollBarThickness = 4
+pipesFrame.Visible = false
+pipesFrame.Parent = mainFrame
+addCorner(pipesFrame, 7)
+addStroke(pipesFrame, C.stroke)
+
+local pipesPad = Instance.new("UIPadding")
+pipesPad.PaddingTop = UDim.new(0, 6)
+pipesPad.PaddingBottom = UDim.new(0, 6)
+pipesPad.PaddingLeft = UDim.new(0, 6)
+pipesPad.PaddingRight = UDim.new(0, 6)
+pipesPad.Parent = pipesFrame
+
+local pipesLayout = Instance.new("UIListLayout")
+pipesLayout.Padding = UDim.new(0, 4)
+pipesLayout.SortOrder = Enum.SortOrder.LayoutOrder
+pipesLayout.Parent = pipesFrame
+
+--------------------------------------------------------------------
+-- ЛОГИКА ТЕЛЕПОРТА И ТРУБ
+--------------------------------------------------------------------
+local function startQuickTP(targetPos, label)
+	stopAll()
+	local myId = taskId
+
+	task.spawn(function()
+		local _, hrp, hum = getCharacter()
+		if not hrp or not hum or hum.Health <= 0 then
+			setStatus("Персонаж не готов", C.warn)
+			return
+		end
+
+		pcall(function()
+			player:RequestStreamAroundAsync(targetPos, SETTINGS.STREAM_TIMEOUT)
+		end)
+
+		local extraY = extraHeightModes[extraHeightIndex]
+		local dest = CFrame.new(targetPos + Vector3.new(0, extraY, 0))
+		local started = tick()
+
+		while taskId == myId and (tick() - started) < SETTINGS.HOLD_TIME do
+			if not hrp.Parent or hum.Health <= 0 then break end
+
+			hrp.CFrame = dest
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+
+			if not hum.SeatPart and hum.FloorMaterial ~= Enum.Material.Air then
+				hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
+
+			local left = SETTINGS.HOLD_TIME - (tick() - started)
+			setStatus(string.format("%s (%.1fс)", label, math.max(0, left)), C.warn)
+			task.wait(SETTINGS.HOLD_STEP)
+		end
+
+		if taskId == myId then
+			setStatus("На месте: " .. label, C.ok)
+		end
+	end)
+end
+
+local function processPipe(pipe, myId)
+	pcall(function()
+		player:RequestStreamAroundAsync(pipe.pos, SETTINGS.STREAM_TIMEOUT)
+	end)
+
+	local basePos = pipe.pos + Vector3.new(0, SETTINGS.PIPE_OFFSET_Y, 0)
+
+	while taskId == myId do
+		local _, hrp, hum = getCharacter()
+		if not hrp or not hum then
+			task.wait(0.2)
+		elseif hum.Health <= 0 then
+			setStatus("Труба " .. pipe.id .. ": ждём респавн", C.warn)
+			waitAlive(myId)
+		else
+			local damaged = false
+			local armed = false
+			local stableAt = tick()
+			local lastHp = hum.Health
+			local lastHit = 0
+			local angle = 0
+
+			local hpConn = hum.HealthChanged:Connect(function(newHp)
+				if newHp <= 0 then return end
+				local dist = (hrp.Position - basePos).Magnitude
+				if armed and dist <= SETTINGS.MAX_DIST and (lastHp - newHp) >= SETTINGS.MIN_DAMAGE then
+					damaged = true
+				else
+					lastHp = newHp
+				end
+			end)
+
+			setNoClip(true)
+
+			while taskId == myId and not damaged and hum.Health > 0 and hrp.Parent do
+				local dist = (hrp.Position - basePos).Magnitude
+				if dist > SETTINGS.MAX_DIST then
+					armed = false
+					stableAt = tick()
+					lastHp = hum.Health
+					setStatus("Труба " .. pipe.id .. ": возврат...", C.warn)
+				elseif not armed then
+					local passed = tick() - stableAt
+					if passed >= SETTINGS.STABILIZE_TIME then
+						armed = true
+						lastHp = hum.Health
+						setStatus("Труба " .. pipe.id .. ": ждём урон", C.ok)
+					else
+						setStatus(string.format("Труба %d: %.1fс", pipe.id, SETTINGS.STABILIZE_TIME - passed), C.blue)
+					end
+				end
+
+				angle = angle + 1.2
+				local offset = Vector3.new(math.cos(angle) * SETTINGS.JIGGLE, 0, math.sin(angle) * SETTINGS.JIGGLE)
+				hrp.CFrame = CFrame.new(basePos + offset)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+
+				if (tick() - lastHit) >= SETTINGS.HIT_DELAY then
+					lastHit = tick()
+					local tool = equipAnyTool()
+					if tool then tool:Activate() end
+				end
+
+				task.wait(SETTINGS.PIPE_LOOP_STEP)
+			end
+
+			hpConn:Disconnect()
+			setNoClip(false)
+
+			if damaged then
+				setStatus("Труба " .. pipe.id .. " готова", C.ok)
+				task.wait(SETTINGS.NEXT_PIPE_DELAY)
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function startPipeList(list)
+	stopAll()
+	local myId = taskId
+
+	task.spawn(function()
+		local ok, err = pcall(function()
+			for _, pipe in ipairs(list) do
+				if taskId ~= myId then break end
+				processPipe(pipe, myId)
+			end
+		end)
+
+		setNoClip(false)
+		if not ok then
+			warn("[Naramato Error]:", err)
+			setStatus("Ошибка (см. F9)", C.red)
+		elseif taskId == myId then
+			setStatus("Все выбранные трубы пройдены", C.ok)
+		end
+	end)
+end
+
+--------------------------------------------------------------------
+-- КНОПКИ
+--------------------------------------------------------------------
+for i, pt in ipairs(RAID_POINTS) do
+	local b = makeButton(raidFrame, pt.name, UDim2.new(1 / 3, -4, 1, 0), nil, C.bg, i)
+	addStroke(b, C.stroke)
+	b.MouseButton1Click:Connect(function()
+		startQuickTP(pt.pos, pt.name)
+	end)
+end
+
+for i, pipe in ipairs(PIPES) do
+	local b = makeButton(pipesFrame, "Труба " .. pipe.id, UDim2.new(1, -6, 0, 26), nil, C.bg, i)
+	b.MouseButton1Click:Connect(function()
+		startPipeList({pipe})
+	end)
+end
+
+btnAllPipes.MouseButton1Click:Connect(function()
+	startPipeList(PIPES)
+end)
+
+btnStop.MouseButton1Click:Connect(function()
+	stopAll()
+	setStatus("Остановлено", C.muted)
+end)
+
+btnGen.MouseButton1Click:Connect(function()
+	startQuickTP(POINTS.GEN, "Генератор")
+end)
+
+btnComm.MouseButton1Click:Connect(function()
+	startQuickTP(POINTS.COMM, "Коммуникация")
+end)
+
+btnBridge.MouseButton1Click:Connect(function()
+	startQuickTP(POINTS.BRIDGE, "Мост")
+end)
+
+btnHatch.MouseButton1Click:Connect(function()
+	startQuickTP(POINTS.HATCH, "Люк")
+end)
+
+btnHeight.MouseButton1Click:Connect(function()
+	extraHeightIndex = extraHeightIndex + 1
+	if extraHeightIndex > #extraHeightModes then
+		extraHeightIndex = 1
+	end
+	btnHeight.Text = "Доп. высота ТП: +" .. tostring(extraHeightModes[extraHeightIndex])
+end)
+
+btnRaidToggle.MouseButton1Click:Connect(function()
+	raidFrame.Visible = not raidFrame.Visible
+	btnRaidToggle.Text = raidFrame.Visible and "Рейд база [^]" or "Рейд база [v]"
+end)
+
+btnPipesToggle.MouseButton1Click:Connect(function()
+	pipesFrame.Visible = not pipesFrame.Visible
+	btnPipesToggle.Text = pipesFrame.Visible and "Выбрать трубу [^]" or "Выбрать трубу [v]"
+end)
+
+local function setVisible(state)
+	mainFrame.Visible = state
+	openBtn.Visible = not state
+end
+
+minBtn.MouseButton1Click:Connect(function() setVisible(false) end)
+openBtn.MouseButton1Click:Connect(function() setVisible(true) end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == SETTINGS.TOGGLE_KEY then
+		setVisible(not mainFrame.Visible)
+	end
+end)
+
+print("[Naramato Hub] Загружен успешно")
