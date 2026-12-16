@@ -1,4 +1,4 @@
--- Naramato Hub (написан с нуля)
+-- Naramato Hub (с внешним и внутренним люком)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -45,10 +45,11 @@ local PIPES = {
 }
 
 local POINTS = {
-	GEN    = Vector3.new(-1714.53, 133.61, 3343.56),
-	COMM   = Vector3.new(-2708.10, 231.62, 3462.68),
-	BRIDGE = Vector3.new(-542.85, 118.86, 3561.20),
-	HATCH  = Vector3.new(-4199.15, 83.73, 3998.44),
+	GEN         = Vector3.new(-1714.53, 133.61, 3343.56),
+	COMM        = Vector3.new(-2708.10, 231.62, 3462.68),
+	BRIDGE      = Vector3.new(-542.85, 118.86, 3561.20),
+	OUTER_HATCH = Vector3.new(-4199.15, 83.73, 3998.44),
+	INNER_HATCH = Vector3.new(-2181.30, 83.90, 5054.00),
 }
 
 local RAID_POINTS = {
@@ -251,7 +252,7 @@ addStroke(openBtn, C.stroke)
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = UDim2.new(0, 275, 0, 0)
 mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 24, 0.16, 0)
+mainFrame.Position = UDim2.new(0, 24, 0.14, 0)
 mainFrame.BackgroundColor3 = C.bg
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = screenGui
@@ -287,7 +288,6 @@ titleLabel.Parent = header
 local minBtn = makeButton(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
 addStroke(minBtn, C.stroke)
 
--- Перетаскивание окна за шапку
 do
 	local dragging = false
 	local dragStart = nil
@@ -356,16 +356,18 @@ local btnComm = makeButton(rowQuick1, "Коммуникация", UDim2.new(0.5,
 
 local rowQuick2 = makeRow(mainFrame, 30, 5)
 local btnBridge = makeButton(rowQuick2, "1. Мост", UDim2.new(0.5, -3, 1, 0), nil, C.purple)
-local btnHatch = makeButton(rowQuick2, "2. Люк", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
+local btnOuterHatch = makeButton(rowQuick2, "Внешний люк", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
+
+local btnInnerHatch = makeButton(mainFrame, "Внутренний люк", UDim2.new(1, 0, 0, 30), nil, C.purple, 6)
 
 -- Доп. высота для машины
-local btnHeight = makeButton(mainFrame, "Доп. высота ТП: +0", UDim2.new(1, 0, 0, 28), nil, C.teal, 6)
+local btnHeight = makeButton(mainFrame, "Доп. высота ТП: +0", UDim2.new(1, 0, 0, 28), nil, C.teal, 7)
 
 -- Рейд база (раскрывающаяся)
-local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 7)
+local btnRaidToggle = makeButton(mainFrame, "Рейд база [v]", UDim2.new(1, 0, 0, 30), nil, C.orange, 8)
 
 local raidFrame = Instance.new("Frame")
-raidFrame.LayoutOrder = 8
+raidFrame.LayoutOrder = 9
 raidFrame.Size = UDim2.new(1, 0, 0, 40)
 raidFrame.BackgroundColor3 = C.panel
 raidFrame.BorderSizePixel = 0
@@ -388,10 +390,10 @@ raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
 raidLayout.Parent = raidFrame
 
 -- Список труб (раскрывающийся)
-local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 9)
+local btnPipesToggle = makeButton(mainFrame, "Выбрать трубу [v]", UDim2.new(1, 0, 0, 30), nil, C.blue, 10)
 
 local pipesFrame = Instance.new("ScrollingFrame")
-pipesFrame.LayoutOrder = 10
+pipesFrame.LayoutOrder = 11
 pipesFrame.Size = UDim2.new(1, 0, 0, 145)
 pipesFrame.BackgroundColor3 = C.panel
 pipesFrame.BorderSizePixel = 0
@@ -601,8 +603,12 @@ btnBridge.MouseButton1Click:Connect(function()
 	startQuickTP(POINTS.BRIDGE, "Мост")
 end)
 
-btnHatch.MouseButton1Click:Connect(function()
-	startQuickTP(POINTS.HATCH, "Люк")
+btnOuterHatch.MouseButton1Click:Connect(function()
+	startQuickTP(POINTS.OUTER_HATCH, "Внешний люк")
+end)
+
+btnInnerHatch.MouseButton1Click:Connect(function()
+	startQuickTP(POINTS.INNER_HATCH, "Внутренний люк")
 end)
 
 btnHeight.MouseButton1Click:Connect(function()
