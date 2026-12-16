@@ -1,19 +1,24 @@
-Вернул в меню кнопку **«📍 Вычислить координаты»** с полем вывода и разделил переход к люку на два отдельных шага в одном ряду: **«🌉 1. Мост»** и **«🕳️ 2. Люк»**.
-
-### Как использовать:
-
-1. **Вычисли позицию моста:** дойди до нужной точки на мосту и нажми **«📍 Вычислить координаты»**. Готовый `Vector3.new(...)` появится в окошке (и скопируется в буфер обмена), а кнопка **«🌉 1. Мост»** сразу запомнит эту точку для текущей сессии.
-2. **Пройди в 2 шага:** сначала нажми **«🌉 1. Мост»**, а после завершения удержания — **«🕳️ 2. Люк»** (там уже вписаны твои координаты `Vector3.new(-4199.15, 83.73, 3998.44)`).
-3. **Сохрани навсегда:** чтобы не вычислять координаты моста при каждом перезапуске, вставь скопированный `Vector3.new(...)` в строку `local BRIDGE_POS = nil` в начале скрипта.
-
-```lua
 -- Standalone LocalScript: Naramato Manager v2 (2-шаговый переход к люку + вычислитель координат)
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
+while not player do
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	player = Players.LocalPlayer
+end
+
+local playerGui = player:WaitForChild("PlayerGui", 15)
+if not playerGui then
+	warn("[Naramato] PlayerGui не найден!")
+	return
+end
+print("[Naramato] Старт скрипта...")
 
 --------------------------------------------------------------------
 -- НАСТРОЙКИ И КООРДИНАТЫ
@@ -288,6 +293,8 @@ if oldGui then oldGui:Destroy() end
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "PipeNavigatorGui"
 screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 9999
+screenGui.IgnoreGuiInset = true
 screenGui.Parent = playerGui
 
 local function round(obj, r)
@@ -568,8 +575,13 @@ local function startRun(fn)
 	isBusy = true
 
 	task.spawn(function()
-		fn()
+		local ok, err = pcall(fn)
+		if not ok then
+			warn("[Naramato Error]:", err)
+			setStatus("Ошибка (см. F9)", THEME.btnStop)
+		end
 		setNoClip(false)
+		isRunning = false
 		isBusy = false
 	end)
 end
@@ -697,5 +709,3 @@ UserInputService.InputBegan:Connect(function(input, processed)
 		toggleUI(not mainFrame.Visible)
 	end
 end)
-
-```
