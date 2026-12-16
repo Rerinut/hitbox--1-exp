@@ -1,14 +1,11 @@
--- Naramato Hub (Авто-уничтожение 10 труб без ручного прицеливания)
+-- Reactor Sabotage (Отдельный скрипт: Охлаждение под землёй + Постепенное отключение)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
-local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
@@ -18,108 +15,34 @@ while not player do
 end
 
 --------------------------------------------------------------------
--- НАСТРОЙКИ И ТОЧКИ
+-- НАСТРОЙКИ
 --------------------------------------------------------------------
 local SETTINGS = {
-	HOLD_TIME = 5.0,
-	HOLD_STEP = 0.08,
-	PIPE_OFFSET_Y = 0.5,
-	PIPE_LOOP_STEP = 0.04,
-	STABILIZE_TIME = 0.35,
-	MAX_DIST = 4.5,
-	JIGGLE = 0.25,
-	HIT_DELAY = 0.22,
-	MIN_DAMAGE = 0.1,
-	NEXT_PIPE_DELAY = 0.25,
+	UNDER_GROUND_DEPTH = 8.5, -- глубина под полом (стадов)
+	RANGE = 24,               -- радиус срабатывания
+	PUMP_INTERVAL = 0.22,     -- пауза между проверками охлаждения
+	STEP_DELAY = 0.35,        -- задержка между постепенными переключениями
 	STREAM_TIMEOUT = 3,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
-	MAX_CHAT_MESSAGES = 120,
-	UNDER_FLOOR_OFFSET = 4.5,
-}
-
-local RANGE_MODES = {20, 60, 150, 500}
-local rangeModeIndex = 1
-
-local LOOP_DELAY_MODES = {45, 60, 90, 15}
-local loopDelayIndex = 1
-
-local function getActiveRange()
-	return RANGE_MODES[rangeModeIndex]
-end
-
-local PIPES = {
-	{id = 1,  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
-	{id = 2,  pos = Vector3.new(-3960.26, 106.50, 5281.30)},
-	{id = 3,  pos = Vector3.new(-3671.71, 93.50, 5389.35)},
-	{id = 4,  pos = Vector3.new(-3616.63, 93.50, 5278.25)},
-	{id = 5,  pos = Vector3.new(-3419.04, 93.50, 5230.96)},
-	{id = 6,  pos = Vector3.new(-3470.64, 93.50, 5412.19)},
-	{id = 7,  pos = Vector3.new(-3425.63, 95.00, 5463.00)},
-	{id = 8,  pos = Vector3.new(-3527.75, 93.50, 5588.77)},
-	{id = 9,  pos = Vector3.new(-3464.73, 110.50, 5665.48)},
-	{id = 10, pos = Vector3.new(-3568.99, 93.50, 5742.89)},
-}
-
-local POINTS = {
-	GEN         = Vector3.new(-1714.53, 133.61, 3343.56),
-	COMM        = Vector3.new(-2708.10, 231.62, 3462.68),
-	OUTER_HATCH = Vector3.new(-4199.15, 83.73, 3998.44),
-}
-
-local RAID_POINTS = {
-	{name = "Точка A", pos = Vector3.new(-1174.84, 170.09, 204.05)},
-	{name = "Точка B", pos = Vector3.new(-843.49, 159.92, 203.11)},
-	{name = "Точка C", pos = Vector3.new(-518.74, 175.43, 230.00)},
 }
 
 --------------------------------------------------------------------
 -- СОСТОЯНИЕ И ФИЗИКА
 --------------------------------------------------------------------
 local taskId = 0
-local customPoint = nil
-local extraHeightModes = {0, 4, 8}
-local extraHeightIndex = 1
 local noclipConn = nil
 local savedCollide = {}
-local underFloorActive = false
-local pipeLoopActive = false
-local btnUnderFloor = nil
-local btnPipeLoop = nil
+local underActive = false
+local underLiftY = 0
+local autoCoolant = false
+local gradualActive = false
+local promptCooldowns = {}
 
-local C = {
-	bg = Color3.fromRGB(20, 22, 28),
-	panel = Color3.fromRGB(30, 33, 42),
-	card = Color3.fromRGB(26, 29, 37),
-	stroke = Color3.fromRGB(50, 56, 70),
-	text = Color3.fromRGB(240, 242, 246),
-	muted = Color3.fromRGB(155, 162, 176),
-	tabActive = Color3.fromRGB(48, 108, 195),
-	tabIdle = Color3.fromRGB(30, 33, 42),
-	green = Color3.fromRGB(38, 142, 76),
-	red = Color3.fromRGB(182, 54, 54),
-	blue = Color3.fromRGB(48, 108, 195),
-	purple = Color3.fromRGB(88, 66, 152),
-	orange = Color3.fromRGB(175, 92, 38),
-	teal = Color3.fromRGB(36, 130, 148),
-	warn = Color3.fromRGB(255, 198, 72),
-	ok = Color3.fromRGB(86, 218, 128),
-	dotGreen = Color3.fromRGB(46, 224, 102),
-	dotRed = Color3.fromRGB(225, 62, 62),
-	dotGrey = Color3.fromRGB(130, 138, 155),
-}
-
-local function setUnderFloorUI(active)
-	if btnUnderFloor and btnUnderFloor.Parent then
-		btnUnderFloor.Text = active and "Под полом: ВКЛ" or "Под пол (-4.5)"
-		btnUnderFloor.BackgroundColor3 = active and C.green or C.teal
-	end
-end
-
-local function setPipeLoopUI(active)
-	if btnPipeLoop and btnPipeLoop.Parent then
-		btnPipeLoop.Text = active and "Авто-цикл: ВКЛ" or "Авто-цикл: ВЫКЛ"
-		btnPipeLoop.BackgroundColor3 = active and C.green or C.teal
-	end
+local function getCharacter()
+	local char = player.Character or player.CharacterAdded:Wait()
+	local hrp = char:WaitForChild("HumanoidRootPart", 10)
+	local hum = char:WaitForChild("Humanoid", 10)
+	return char, hrp, hum
 end
 
 local function setNoClip(enabled)
@@ -152,100 +75,23 @@ local function setNoClip(enabled)
 	end
 end
 
-local function stopAll(skipFloorLift)
-	local wasUnderFloor = underFloorActive
-	underFloorActive = false
-	pipeLoopActive = false
-	setUnderFloorUI(false)
-	setPipeLoopUI(false)
-	taskId = taskId + 1
-	setNoClip(false)
-
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		hum.PlatformStand = false
-	end
-
-	if wasUnderFloor and not skipFloorLift then
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			hrp.CFrame = hrp.CFrame + Vector3.new(0, SETTINGS.UNDER_FLOOR_OFFSET, 0)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end
-	end
-end
-
-local function getCharacter()
-	local char = player.Character or player.CharacterAdded:Wait()
-	local hrp = char:WaitForChild("HumanoidRootPart", 10)
-	local hum = char:WaitForChild("Humanoid", 10)
-	return char, hrp, hum
-end
-
-local function waitAlive(myId)
-	while taskId == myId do
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hrp and hum and hum.Health > 0 then
-			task.wait(1.2)
-			return true
-		end
-		task.wait(0.25)
-	end
-	return false
-end
-
-local function equipAnyTool()
-	local char = player.Character
-	if not char then return nil end
-
-	local equipped = char:FindFirstChildOfClass("Tool")
-	if equipped then return equipped end
-
-	local bp = player:FindFirstChild("Backpack")
-	local tool = bp and bp:FindFirstChildOfClass("Tool")
-	if tool then
-		tool.Parent = char
-		return tool
+local function getWorldPos(inst)
+	local p = inst and inst.Parent
+	if not p then return nil end
+	if p:IsA("Attachment") then
+		return p.WorldPosition
+	elseif p:IsA("BasePart") then
+		return p.Position
+	elseif p:IsA("Model") then
+		return p:GetPivot().Position
 	end
 	return nil
 end
 
-local function autoAimAndFire(hrp, aimPos)
-	local cam = Workspace.CurrentCamera
-	if cam and hrp then
-		local camOrigin = hrp.Position + Vector3.new(0, 2.2, 0)
-		pcall(function()
-			cam.CFrame = CFrame.lookAt(camOrigin, aimPos)
-		end)
-	end
-
-	local tool = equipAnyTool()
-	if tool then
-		pcall(function()
-			tool:Activate()
-		end)
-	end
-
-	if VirtualInputManager and cam then
-		local vp = cam.ViewportSize
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, true, game, 1)
-			task.wait(0.02)
-			VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, false, game, 1)
-		end)
-	elseif type(mouse1click) == "function" then
-		pcall(mouse1click)
-	end
-end
-
 --------------------------------------------------------------------
--- МОНТИРОВАНИЕ ИНТЕРФЕЙСА
+-- ИНТЕРФЕЙС
 --------------------------------------------------------------------
-local GUI_NAME = "NaramatoHubGui"
+local GUI_NAME = "ReactorSabotageGui"
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = GUI_NAME
@@ -288,89 +134,126 @@ local function mountGui(gui)
 end
 
 if not mountGui(screenGui) then
-	warn("[Naramato] Не удалось создать интерфейс")
+	warn("[ReactorSabotage] Не удалось создать интерфейс")
 	return
 end
 
-local function addCorner(obj, radius)
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, radius or 7)
-	corner.Parent = obj
+local C = {
+	bg = Color3.fromRGB(20, 22, 28),
+	panel = Color3.fromRGB(31, 34, 44),
+	stroke = Color3.fromRGB(52, 58, 74),
+	text = Color3.fromRGB(240, 242, 246),
+	muted = Color3.fromRGB(156, 164, 180),
+	green = Color3.fromRGB(38, 142, 76),
+	red = Color3.fromRGB(182, 54, 54),
+	purple = Color3.fromRGB(88, 66, 152),
+	teal = Color3.fromRGB(36, 130, 148),
+	warn = Color3.fromRGB(255, 198, 72),
+	ok = Color3.fromRGB(86, 218, 128),
+	dotGreen = Color3.fromRGB(46, 224, 102),
+	dotRed = Color3.fromRGB(225, 62, 62),
+	dotGrey = Color3.fromRGB(130, 138, 155),
+}
+
+local function addCorner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 7)
+	c.Parent = obj
 end
 
-local function addStroke(obj, color, transparency)
-	local st = Instance.new("UIStroke")
-	st.Color = color or C.stroke
-	st.Thickness = 1
-	st.Transparency = transparency or 0
-	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	st.Parent = obj
-	return st
+local function addStroke(obj, col, tr)
+	local s = Instance.new("UIStroke")
+	s.Color = col or C.stroke
+	s.Thickness = 1
+	s.Transparency = tr or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
 end
 
-local function makeButton(parent, text, size, pos, color, order)
-	local btn = Instance.new("TextButton")
-	btn.Size = size
-	if pos then btn.Position = pos end
-	if order then btn.LayoutOrder = order end
-	btn.BackgroundColor3 = color
-	btn.BorderSizePixel = 0
-	btn.Text = text
-	btn.TextColor3 = Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 12
-	btn.AutoButtonColor = true
-	btn.Parent = parent
-	addCorner(btn, 7)
-	return btn
+local function makeBtn(parent, text, size, pos, color, order)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	if pos then b.Position = pos end
+	if order then b.LayoutOrder = order end
+	b.BackgroundColor3 = color
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.Parent = parent
+	addCorner(b, 7)
+	return b
 end
 
-local function makeRow(parent, height, order)
-	local row = Instance.new("Frame")
-	row.LayoutOrder = order
-	row.Size = UDim2.new(1, 0, 0, height)
-	row.BackgroundTransparency = 1
-	row.Parent = parent
-	return row
+local function makeRow(parent, h, order)
+	local r = Instance.new("Frame")
+	r.LayoutOrder = order
+	r.Size = UDim2.new(1, 0, 0, h)
+	r.BackgroundTransparency = 1
+	r.Parent = parent
+	return r
 end
 
-local function makeSectionTitle(parent, text, order)
-	local lbl = Instance.new("TextLabel")
-	lbl.LayoutOrder = order
-	lbl.Size = UDim2.new(1, 0, 0, 16)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = text
-	lbl.TextColor3 = C.muted
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 11
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = parent
-	return lbl
-end
+local openBtn = makeBtn(screenGui, "Меню", UDim2.new(0, 74, 0, 28), UDim2.new(0, 20, 0.45, 0), C.bg)
+openBtn.Visible = false
+addStroke(openBtn, C.stroke)
 
-local function makeDraggable(handle, target)
-	local dragging = false
-	local dragStart = nil
-	local startPos = nil
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 265, 0, 0)
+mainFrame.AutomaticSize = Enum.AutomaticSize.Y
+mainFrame.Position = UDim2.new(0, 24, 0.22, 0)
+mainFrame.BackgroundColor3 = C.bg
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+addCorner(mainFrame, 10)
+addStroke(mainFrame, C.stroke)
 
-	handle.InputBegan:Connect(function(input)
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = mainFrame
+
+local pad = Instance.new("UIPadding")
+pad.PaddingTop = UDim.new(0, 10)
+pad.PaddingBottom = UDim.new(0, 10)
+pad.PaddingLeft = UDim.new(0, 10)
+pad.PaddingRight = UDim.new(0, 10)
+pad.Parent = mainFrame
+
+-- Перетаскивание за шапку
+local header = makeRow(mainFrame, 24, 1)
+header.Active = true
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -28, 1, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "Reactor Sabotage"
+titleLbl.TextColor3 = C.text
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 13
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = header
+
+local minBtn = makeBtn(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
+addStroke(minBtn, C.stroke)
+
+do
+	local dragging, dragStart, startPos = false, nil, nil
+	header.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			dragging = true
 			dragStart = input.Position
-			startPos = target.Position
+			startPos = mainFrame.Position
 		end
 	end)
-
 	UserInputService.InputChanged:Connect(function(input)
 		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - dragStart
-			target.Position = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + delta.X,
-				startPos.Y.Scale, startPos.Y.Offset + delta.Y
-			)
+			local d = input.Position - dragStart
+			mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
 	end)
-
 	UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			dragging = false
@@ -378,467 +261,70 @@ local function makeDraggable(handle, target)
 	end)
 end
 
---------------------------------------------------------------------
--- ГЛАВНОЕ ОКНО С ОТДЕЛАМИ (ВКЛАДКАМИ)
---------------------------------------------------------------------
-local openBtn = makeButton(screenGui, "Меню", UDim2.new(0, 76, 0, 30), UDim2.new(0, 20, 0.45, 0), C.bg)
-openBtn.Visible = false
-addStroke(openBtn, C.stroke)
-
-local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 295, 0, 0)
-mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-mainFrame.Position = UDim2.new(0, 24, 0.20, 0)
-mainFrame.BackgroundColor3 = C.bg
-mainFrame.BorderSizePixel = 0
-mainFrame.Parent = screenGui
-addCorner(mainFrame, 10)
-addStroke(mainFrame, C.stroke)
-
-local mainLayout = Instance.new("UIListLayout")
-mainLayout.Padding = UDim.new(0, 7)
-mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
-mainLayout.Parent = mainFrame
-
-local mainPad = Instance.new("UIPadding")
-mainPad.PaddingTop = UDim.new(0, 10)
-mainPad.PaddingBottom = UDim.new(0, 10)
-mainPad.PaddingLeft = UDim.new(0, 10)
-mainPad.PaddingRight = UDim.new(0, 10)
-mainPad.Parent = mainFrame
-
--- 1. Шапка главного окна
-local header = makeRow(mainFrame, 24, 1)
-header.Active = true
-
-local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -28, 1, 0)
-titleLabel.BackgroundTransparency = 1
-titleLabel.Text = "Naramato Hub"
-titleLabel.TextColor3 = C.text
-titleLabel.Font = Enum.Font.GothamBold
-titleLabel.TextSize = 14
-titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Parent = header
-
-local minBtn = makeButton(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
-addStroke(minBtn, C.stroke)
-makeDraggable(header, mainFrame)
-
--- 2. Всегда видимая строка: Статус + Стоп
-local topStatusRow = makeRow(mainFrame, 28, 2)
-
+-- Статус + Стоп
+local topRow = makeRow(mainFrame, 28, 2)
 local statusBox = Instance.new("Frame")
-statusBox.Size = UDim2.new(0.72, -3, 1, 0)
+statusBox.Size = UDim2.new(0.7, -3, 1, 0)
 statusBox.BackgroundColor3 = C.panel
 statusBox.BorderSizePixel = 0
-statusBox.Parent = topStatusRow
+statusBox.Parent = topRow
 addCorner(statusBox, 7)
 addStroke(statusBox, C.stroke)
 
-local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -12, 1, 0)
-statusLabel.Position = UDim2.new(0, 6, 0, 0)
-statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Готов"
-statusLabel.TextColor3 = C.muted
-statusLabel.Font = Enum.Font.GothamMedium
-statusLabel.TextSize = 11
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
-statusLabel.Parent = statusBox
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -10, 1, 0)
+statusLbl.Position = UDim2.new(0, 5, 0, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Готов"
+statusLbl.TextColor3 = C.muted
+statusLbl.Font = Enum.Font.GothamMedium
+statusLbl.TextSize = 11
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+statusLbl.Parent = statusBox
 
-local btnStop = makeButton(topStatusRow, "Стоп", UDim2.new(0.28, -3, 1, 0), UDim2.new(0.72, 3, 0, 0), C.red)
+local btnStop = makeBtn(topRow, "Стоп", UDim2.new(0.3, -3, 1, 0), UDim2.new(0.7, 3, 0, 0), C.red)
 
 local function setStatus(text, color)
-	statusLabel.Text = text
-	statusLabel.TextColor3 = color or C.text
+	statusLbl.Text = text
+	statusLbl.TextColor3 = color or C.text
 end
 
--- 3. Панель навигации по отделам (4 вкладки)
-local tabBar = makeRow(mainFrame, 28, 3)
-local tabButtons = {}
-local tabPages = {}
+-- Кнопка скрытого режима охлаждения под землёй
+local btnCoolUnder = makeBtn(mainFrame, "Охлаждение (под землю)", UDim2.new(1, 0, 0, 30), nil, C.purple, 3)
 
-local function createTabPage(key, order)
-	local page = Instance.new("Frame")
-	page.Name = "Page_" .. key
-	page.LayoutOrder = order
-	page.Size = UDim2.new(1, 0, 0, 0)
-	page.AutomaticSize = Enum.AutomaticSize.Y
-	page.BackgroundColor3 = C.card
-	page.BorderSizePixel = 0
-	page.Visible = false
-	page.Parent = mainFrame
-	addCorner(page, 8)
-	addStroke(page, C.stroke)
+-- Строка индикатора + ручного выключения + авто-охлаждения
+local coolRow = makeRow(mainFrame, 28, 4)
 
-	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, 8)
-	pad.PaddingBottom = UDim.new(0, 8)
-	pad.PaddingLeft = UDim.new(0, 8)
-	pad.PaddingRight = UDim.new(0, 8)
-	pad.Parent = page
+local dotBox = Instance.new("Frame")
+dotBox.Size = UDim2.new(0, 24, 1, 0)
+dotBox.BackgroundColor3 = C.panel
+dotBox.BorderSizePixel = 0
+dotBox.Parent = coolRow
+addCorner(dotBox, 7)
+addStroke(dotBox, C.stroke)
 
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 6)
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = page
+local statusDot = Instance.new("Frame")
+statusDot.Size = UDim2.new(0, 12, 0, 12)
+statusDot.Position = UDim2.new(0.5, -6, 0.5, -6)
+statusDot.BackgroundColor3 = C.dotGrey
+statusDot.BorderSizePixel = 0
+statusDot.Parent = dotBox
+addCorner(statusDot, 12)
 
-	tabPages[key] = page
-	return page
-end
+local btnKillCool = makeBtn(coolRow, "Вырубить", UDim2.new(0.52, -28, 1, 0), UDim2.new(0, 28, 0, 0), C.red)
+local btnAutoCool = makeBtn(coolRow, "Авто: ВЫКЛ", UDim2.new(0.48, -4, 1, 0), UDim2.new(0.52, 4, 0, 0), C.panel)
+addStroke(btnAutoCool, C.stroke)
 
-local TAB_DEFS = {
-	{key = "pipes",    label = "Трубы"},
-	{key = "points",   label = "Точки"},
-	{key = "sabotage", label = "Саботаж"},
-	{key = "chat",     label = "Чат"},
-}
-
-local tabWidthScale = 1 / #TAB_DEFS
-for i, def in ipairs(TAB_DEFS) do
-	local btn = makeButton(
-		tabBar,
-		def.label,
-		UDim2.new(tabWidthScale, -3, 1, 0),
-		UDim2.new(tabWidthScale * (i - 1), (i > 1 and 2 or 0), 0, 0),
-		C.tabIdle
-	)
-	btn.TextSize = 11
-	addStroke(btn, C.stroke)
-	tabButtons[def.key] = btn
-end
-
-local pumpTabDot = Instance.new("Frame")
-pumpTabDot.Size = UDim2.new(0, 7, 0, 7)
-pumpTabDot.Position = UDim2.new(0, 5, 0.5, -3)
-pumpTabDot.BackgroundColor3 = C.dotGrey
-pumpTabDot.BorderSizePixel = 0
-pumpTabDot.Parent = tabButtons["sabotage"]
-addCorner(pumpTabDot, 7)
-
-local pagePipes    = createTabPage("pipes", 4)
-local pagePoints   = createTabPage("points", 5)
-local pageSabotage = createTabPage("sabotage", 6)
-local pageChat     = createTabPage("chat", 7)
+-- Строка: Под пол с текущей точки + Постепенное отключение
+local subRow = makeRow(mainFrame, 28, 5)
+local btnFloorHere = makeBtn(subRow, "Под пол (-8.5)", UDim2.new(0.5, -3, 1, 0), nil, C.teal)
+local btnGradual = makeBtn(subRow, "Постепенно", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.panel)
+addStroke(btnGradual, C.stroke)
 
 --------------------------------------------------------------------
--- ОТДЕЛ 1: ТРУБЫ (АВТО-УДАР БЕЗ ПРИЦЕЛИВАНИЯ + АВТО-ЦИКЛ)
+-- ЛОГИКА ОХЛАЖДЕНИЯ И ИНДИКАТОРА
 --------------------------------------------------------------------
-local btnAllPipes = makeButton(pagePipes, "Авто-удар 10 труб", UDim2.new(1, 0, 0, 30), nil, C.green, 1)
-
-local rowLoop = makeRow(pagePipes, 28, 2)
-btnPipeLoop = makeButton(rowLoop, "Авто-цикл: ВЫКЛ", UDim2.new(0.62, -3, 1, 0), nil, C.teal)
-local btnLoopPause = makeButton(rowLoop, "Пауза: 45с", UDim2.new(0.38, -3, 1, 0), UDim2.new(0.62, 3, 0, 0), C.panel)
-addStroke(btnLoopPause, C.stroke)
-
-makeSectionTitle(pagePipes, "Авто-удар по одной трубе:", 3)
-
-for rowIdx = 1, 5 do
-	local row = makeRow(pagePipes, 26, 3 + rowIdx)
-	local leftPipe = PIPES[rowIdx]
-	local rightPipe = PIPES[rowIdx + 5]
-
-	local bLeft = makeButton(row, "Труба " .. leftPipe.id, UDim2.new(0.5, -3, 1, 0), nil, C.panel)
-	addStroke(bLeft, C.stroke)
-	bLeft.MouseButton1Click:Connect(function()
-		startPipeList({leftPipe}, false)
-	end)
-
-	local bRight = makeButton(row, "Труба " .. rightPipe.id, UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.panel)
-	addStroke(bRight, C.stroke)
-	bRight.MouseButton1Click:Connect(function()
-		startPipeList({rightPipe}, false)
-	end)
-end
-
---------------------------------------------------------------------
--- ОТДЕЛ 2: ТОЧКИ И ТЕЛЕПОРТЫ
---------------------------------------------------------------------
-makeSectionTitle(pagePoints, "Объекты комплекса:", 1)
-
-local rowObj1 = makeRow(pagePoints, 28, 2)
-local btnGen = makeButton(rowObj1, "Генератор", UDim2.new(0.5, -3, 1, 0), nil, C.purple)
-local btnComm = makeButton(rowObj1, "Коммуникация", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
-
-local btnOuterHatch = makeButton(pagePoints, "Внешний люк", UDim2.new(1, 0, 0, 28), nil, C.purple, 3)
-
-makeSectionTitle(pagePoints, "Точки рейда:", 4)
-
-local rowRaid = makeRow(pagePoints, 28, 5)
-for i, pt in ipairs(RAID_POINTS) do
-	local w = 1 / #RAID_POINTS
-	local b = makeButton(
-		rowRaid,
-		pt.name,
-		UDim2.new(w, -3, 1, 0),
-		UDim2.new(w * (i - 1), (i > 1 and 2 or 0), 0, 0),
-		C.orange
-	)
-	b.TextSize = 11
-	b.MouseButton1Click:Connect(function()
-		startQuickTP(pt.pos, pt.name)
-	end)
-end
-
-makeSectionTitle(pagePoints, "Своя позиция и высота:", 6)
-
-local rowCustom = makeRow(pagePoints, 28, 7)
-local btnSavePoint = makeButton(rowCustom, "Задать точку", UDim2.new(0.5, -3, 1, 0), nil, C.teal)
-local btnCustomTP = makeButton(rowCustom, "Своя точка", UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.purple)
-
-local btnHeight = makeButton(pagePoints, "Доп. высота ТП: +0", UDim2.new(1, 0, 0, 26), nil, C.panel, 8)
-addStroke(btnHeight, C.stroke)
-
---------------------------------------------------------------------
--- ОТДЕЛ 3: САБОТАЖ (НАСОСЫ + ПОД ПОЛ + ДИСТАНЦИЯ + СКАНЕР ПУЛЬТА)
---------------------------------------------------------------------
-makeSectionTitle(pageSabotage, "Насосы и скрытая позиция:", 1)
-
-local pumpRow1 = makeRow(pageSabotage, 28, 2)
-
-local pumpDotWrap = Instance.new("Frame")
-pumpDotWrap.Size = UDim2.new(0, 24, 1, 0)
-pumpDotWrap.Position = UDim2.new(0, 0, 0, 0)
-pumpDotWrap.BackgroundColor3 = C.panel
-pumpDotWrap.BorderSizePixel = 0
-pumpDotWrap.Parent = pumpRow1
-addCorner(pumpDotWrap, 7)
-addStroke(pumpDotWrap, C.stroke)
-
-local pumpDot = Instance.new("Frame")
-pumpDot.Size = UDim2.new(0, 12, 0, 12)
-pumpDot.Position = UDim2.new(0.5, -6, 0.5, -6)
-pumpDot.BackgroundColor3 = C.dotGrey
-pumpDot.BorderSizePixel = 0
-pumpDot.Parent = pumpDotWrap
-addCorner(pumpDot, 12)
-
-local btnKillPumps = makeButton(pumpRow1, "Вырубить", UDim2.new(0.54, -28, 1, 0), UDim2.new(0, 28, 0, 0), C.red)
-local btnAutoPumps = makeButton(pumpRow1, "Авто: ВЫКЛ", UDim2.new(0.46, -4, 1, 0), UDim2.new(0.54, 4, 0, 0), C.panel)
-addStroke(btnAutoPumps, C.stroke)
-
-local pumpRow2 = makeRow(pageSabotage, 28, 3)
-local btnTpPumps = makeButton(pumpRow2, "ТП к насосам", UDim2.new(0.48, -3, 1, 0), nil, C.purple)
-btnUnderFloor = makeButton(pumpRow2, "Под пол (-4.5)", UDim2.new(0.52, -3, 1, 0), UDim2.new(0.48, 3, 0, 0), C.teal)
-
-local btnSabotageRange = makeButton(pageSabotage, "Дист. нажатия: 20м", UDim2.new(1, 0, 0, 26), nil, C.panel, 4)
-addStroke(btnSabotageRange, C.stroke)
-
-makeSectionTitle(pageSabotage, "Сканер пульта:", 5)
-
-local consoleTopRow = makeRow(pageSabotage, 26, 6)
-local btnScanConsole = makeButton(consoleTopRow, "Скан в радиусе", UDim2.new(0.62, -3, 1, 0), nil, C.blue)
-local btnStopConsoleAuto = makeButton(consoleTopRow, "Стоп авто", UDim2.new(0.38, -3, 1, 0), UDim2.new(0.62, 3, 0, 0), C.red)
-
-local consoleScroll = Instance.new("ScrollingFrame")
-consoleScroll.LayoutOrder = 7
-consoleScroll.Size = UDim2.new(1, 0, 0, 114)
-consoleScroll.BackgroundColor3 = C.bg
-consoleScroll.BorderSizePixel = 0
-consoleScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-consoleScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-consoleScroll.ScrollBarThickness = 4
-consoleScroll.Parent = pageSabotage
-addCorner(consoleScroll, 6)
-addStroke(consoleScroll, C.stroke)
-
-local consoleScrollPad = Instance.new("UIPadding")
-consoleScrollPad.PaddingTop = UDim.new(0, 4)
-consoleScrollPad.PaddingBottom = UDim.new(0, 4)
-consoleScrollPad.PaddingLeft = UDim.new(0, 4)
-consoleScrollPad.PaddingRight = UDim.new(0, 4)
-consoleScrollPad.Parent = consoleScroll
-
-local consoleScrollLayout = Instance.new("UIListLayout")
-consoleScrollLayout.Padding = UDim.new(0, 4)
-consoleScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
-consoleScrollLayout.Parent = consoleScroll
-
---------------------------------------------------------------------
--- ОТДЕЛ 4: ЧАТ И ПЕРЕВОДЧИК
---------------------------------------------------------------------
-makeSectionTitle(pageChat, "Управление окном чат-лога:", 1)
-
-local btnChatToggle = makeButton(pageChat, "Открыть окно чата", UDim2.new(1, 0, 0, 30), nil, C.teal, 2)
-
-local chatOptRow = makeRow(pageChat, 28, 3)
-local btnChatTabTrans = makeButton(chatOptRow, "Перевод RU: ВКЛ", UDim2.new(0.55, -3, 1, 0), nil, C.green)
-local btnChatTabAlpha = makeButton(chatOptRow, "Прозрачность", UDim2.new(0.45, -3, 1, 0), UDim2.new(0.55, 3, 0, 0), C.panel)
-addStroke(btnChatTabAlpha, C.stroke)
-
-local btnChatTabClear = makeButton(pageChat, "Очистить историю сообщений", UDim2.new(1, 0, 0, 26), nil, C.panel, 4)
-addStroke(btnChatTabClear, C.stroke)
-
-local chatHintLbl = Instance.new("TextLabel")
-chatHintLbl.LayoutOrder = 5
-chatHintLbl.Size = UDim2.new(1, 0, 0, 28)
-chatHintLbl.BackgroundTransparency = 1
-chatHintLbl.Text = "Внизу окна чата есть строка: пиши по-русски и жми Enter для отправки на EN."
-chatHintLbl.TextColor3 = C.muted
-chatHintLbl.TextWrapped = true
-chatHintLbl.Font = Enum.Font.Gotham
-chatHintLbl.TextSize = 10
-chatHintLbl.TextXAlignment = Enum.TextXAlignment.Left
-chatHintLbl.Parent = pageChat
-
---------------------------------------------------------------------
--- ПЕРЕКЛЮЧЕНИЕ ОТДЕЛОВ
---------------------------------------------------------------------
-local activeTab = "pipes"
-local hasScannedOnce = false
-
-local function switchTab(key)
-	activeTab = key
-	for k, page in pairs(tabPages) do
-		page.Visible = (k == key)
-	end
-	for k, btn in pairs(tabButtons) do
-		btn.BackgroundColor3 = (k == key) and C.tabActive or C.tabIdle
-	end
-	if key == "sabotage" and not hasScannedOnce then
-		hasScannedOnce = true
-		task.defer(scanNearbyControls)
-	end
-end
-
-for k, btn in pairs(tabButtons) do
-	btn.MouseButton1Click:Connect(function()
-		switchTab(k)
-	end)
-end
-
---------------------------------------------------------------------
--- ОБЩИЕ ФУНКЦИИ ВЗАИМОДЕЙСТВИЯ
---------------------------------------------------------------------
-local function getInteractableWorldPos(inst)
-	local p = inst and inst.Parent
-	if not p then return nil end
-	if p:IsA("Attachment") then
-		return p.WorldPosition
-	elseif p:IsA("BasePart") then
-		return p.Position
-	elseif p:IsA("Model") then
-		return p:GetPivot().Position
-	end
-	return nil
-end
-
-local function triggerPromptInstant(prompt)
-	if not prompt or not prompt.Parent then return false end
-
-	local range = getActiveRange()
-	local origLos = prompt.RequiresLineOfSight
-	local origHold = prompt.HoldDuration
-	local origDist = prompt.MaxActivationDistance
-
-	pcall(function()
-		prompt.RequiresLineOfSight = false
-		if origDist < range then
-			prompt.MaxActivationDistance = range
-		end
-	end)
-
-	if type(fireproximityprompt) == "function" then
-		local ok = pcall(fireproximityprompt, prompt)
-		pcall(function()
-			prompt.RequiresLineOfSight = origLos
-		end)
-		if ok then return true end
-	end
-
-	local okFallback = pcall(function()
-		prompt.HoldDuration = 0
-		prompt:InputHoldBegin()
-		task.wait(0.05)
-		prompt:InputHoldEnd()
-	end)
-
-	pcall(function()
-		prompt.HoldDuration = origHold
-		prompt.RequiresLineOfSight = origLos
-	end)
-
-	return okFallback
-end
-
-local function triggerClickDetector(cd)
-	if not cd or not cd.Parent then return false end
-	local range = getActiveRange()
-	pcall(function()
-		if cd.MaxActivationDistance < range then
-			cd.MaxActivationDistance = range
-		end
-	end)
-	if type(fireclickdetector) == "function" then
-		return pcall(fireclickdetector, cd)
-	end
-	return false
-end
-
---------------------------------------------------------------------
--- УДЕРЖАНИЕ ПОЗИЦИИ ПОД ПОЛОМ (-4.5 СТАДА)
---------------------------------------------------------------------
-local function toggleUnderFloor()
-	if underFloorActive then
-		stopAll(false)
-		setStatus("Возврат на пол", C.muted)
-		return
-	end
-
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then
-		setStatus("Персонаж не готов", C.warn)
-		return
-	end
-
-	stopAll(true)
-	local myId = taskId
-	underFloorActive = true
-	setUnderFloorUI(true)
-
-	local startPos = hrp.Position
-	local _, yaw, _ = hrp.CFrame:ToEulerAnglesYXZ()
-	local hiddenPos = startPos - Vector3.new(0, SETTINGS.UNDER_FLOOR_OFFSET, 0)
-	local holdCF = CFrame.new(hiddenPos) * CFrame.Angles(0, yaw, 0)
-
-	setNoClip(true)
-	setStatus("Под полом (-4.5м) — скрыт", C.ok)
-
-	task.spawn(function()
-		while taskId == myId and underFloorActive do
-			if not hrp.Parent or hum.Health <= 0 then
-				break
-			end
-
-			hum.PlatformStand = true
-			hrp.CFrame = holdCF
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-
-			RunService.Heartbeat:Wait()
-		end
-
-		if taskId == myId then
-			underFloorActive = false
-			setUnderFloorUI(false)
-			setNoClip(false)
-			if hum and hum.Parent then
-				hum.PlatformStand = false
-			end
-		end
-	end)
-end
-
---------------------------------------------------------------------
--- ЛОГИКА ОТКЛЮЧЕНИЯ НАСОСОВ И ТОЧНОГО ИНДИКАТОРА
---------------------------------------------------------------------
-local autoPumpSabotage = false
-local promptCooldowns = {}
-
 local CYR_UPPER = {
 	["А"]="а", ["Б"]="б", ["В"]="в", ["Г"]="г", ["Д"]="д", ["Е"]="е", ["Ё"]="ё",
 	["Ж"]="ж", ["З"]="з", ["И"]="и", ["Й"]="й", ["К"]="к", ["Л"]="л", ["М"]="м",
@@ -852,41 +338,19 @@ local function utf8Lower(str)
 	return (string.gsub(s, "[\208\209][\128-\191]", CYR_UPPER))
 end
 
-local function isCoolingPumpPrompt(prompt)
+local function isCoolantPrompt(prompt)
 	if not prompt or not prompt:IsA("ProximityPrompt") then return false end
-
-	local objText = utf8Lower(prompt.ObjectText)
-	local fullText = objText .. " " .. utf8Lower(prompt.ActionText) .. " " .. utf8Lower(prompt.Name)
+	local txt = utf8Lower(prompt.ObjectText) .. " " .. utf8Lower(prompt.ActionText) .. " " .. utf8Lower(prompt.Name)
 	if prompt.Parent then
-		fullText = fullText .. " " .. utf8Lower(prompt.Parent.Name)
+		txt = txt .. " " .. utf8Lower(prompt.Parent.Name)
 	end
-
-	local hasCoolingPump = string.find(fullText, "насос охлажд", 1, true)
-		or string.find(fullText, "cooling pump", 1, true)
-		or string.find(fullText, "coolant pump", 1, true)
-
-	if hasCoolingPump then
+	if string.find(txt, "насос охлажд", 1, true) or string.find(txt, "cooling pump", 1, true) or string.find(txt, "coolant pump", 1, true) then
 		return true
 	end
-
-	local hasPumpWord = string.find(fullText, "насос", 1, true) or string.find(fullText, "pump", 1, true)
-	local hasChannel = string.find(fullText, "альфа", 1, true)
-		or string.find(fullText, "бета", 1, true)
-		or string.find(fullText, "alpha", 1, true)
-		or string.find(fullText, "beta", 1, true)
-
-	return (hasPumpWord and hasChannel) and true or false
-end
-
-local function getPromptButtonPart(prompt)
-	local p = prompt.Parent
-	if not p then return nil end
-	if p:IsA("BasePart") then
-		return p
-	elseif p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then
-		return p.Parent
-	end
-	return nil
+	local hasPump = string.find(txt, "насос", 1, true) or string.find(txt, "pump", 1, true)
+	local hasLine = string.find(txt, "альфа", 1, true) or string.find(txt, "бета", 1, true)
+		or string.find(txt, "alpha", 1, true) or string.find(txt, "beta", 1, true)
+	return (hasPump and hasLine) and true or false
 end
 
 local function classifyColor(col)
@@ -898,1172 +362,344 @@ local function classifyColor(col)
 	return nil
 end
 
-local function getPumpState(prompt)
-	local btnPart = getPromptButtonPart(prompt)
-	if btnPart then
-		local directCol = classifyColor(btnPart.Color)
-		if directCol == "GREEN" then return "ON" end
-		if directCol == "RED" then return "OFF" end
+local function getCoolantState(prompt)
+	local p = prompt.Parent
+	local part = (p and p:IsA("BasePart") and p)
+		or (p and p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") and p.Parent)
+		or nil
 
-		for _, child in ipairs(btnPart:GetChildren()) do
+	if part then
+		local c = classifyColor(part.Color)
+		if c == "GREEN" then return "ON" end
+		if c == "RED" then return "OFF" end
+
+		for _, child in ipairs(part:GetChildren()) do
 			if child:IsA("BasePart") then
-				local c = classifyColor(child.Color)
-				if c == "GREEN" then return "ON" end
-				if c == "RED" then return "OFF" end
+				local cc = classifyColor(child.Color)
+				if cc == "GREEN" then return "ON" end
+				if cc == "RED" then return "OFF" end
 			elseif child:IsA("Light") and child.Enabled then
-				local c = classifyColor(child.Color)
-				if c == "GREEN" then return "ON" end
-				if c == "RED" then return "OFF" end
+				local cc = classifyColor(child.Color)
+				if cc == "GREEN" then return "ON" end
+				if cc == "RED" then return "OFF" end
 			end
 		end
-	end
-
-	local promptPos = getInteractableWorldPos(prompt)
-	local searchRoot = btnPart and btnPart.Parent or prompt.Parent
-	if promptPos and searchRoot then
-		local foundGreen = false
-		local foundRed = false
-		for _, obj in ipairs(searchRoot:GetDescendants()) do
-			if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
-				if (obj.Position - promptPos).Magnitude <= 1.8 then
-					local c = classifyColor(obj.Color)
-					if c == "GREEN" then foundGreen = true end
-					if c == "RED" then foundRed = true end
-				end
-			end
-		end
-		if foundGreen and not foundRed then return "ON" end
-		if foundRed and not foundGreen then return "OFF" end
 	end
 
 	return "UNKNOWN"
 end
 
-local function refreshPumpIndicator()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local myPos = hrp and hrp.Position
-	local limit = getActiveRange()
+local function triggerPrompt(prompt)
+	if not prompt or not prompt.Parent then return false end
+	local origLos = prompt.RequiresLineOfSight
+	local origHold = prompt.HoldDuration
+	local origDist = prompt.MaxActivationDistance
 
-	local onTotal = 0
-	local onInRange = 0
-	local offTotal = 0
-
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
-			local state = getPumpState(obj)
-			if state == "ON" then
-				onTotal = onTotal + 1
-				local pos = getInteractableWorldPos(obj)
-				if not myPos or not pos or (pos - myPos).Magnitude <= limit then
-					onInRange = onInRange + 1
-				end
-			elseif state == "OFF" then
-				offTotal = offTotal + 1
-			end
-		end
-	end
-
-	if onTotal > 0 then
-		pumpDot.BackgroundColor3 = C.dotGreen
-		pumpTabDot.BackgroundColor3 = C.dotGreen
-		if onInRange > 0 then
-			btnKillPumps.Text = string.format("Вырубить (%d)", onInRange)
-		else
-			btnKillPumps.Text = "Вырубить [далеко]"
-		end
-	elseif offTotal > 0 then
-		pumpDot.BackgroundColor3 = C.dotRed
-		pumpTabDot.BackgroundColor3 = C.dotRed
-		btnKillPumps.Text = "Вырубить"
-	else
-		pumpDot.BackgroundColor3 = C.dotGrey
-		pumpTabDot.BackgroundColor3 = C.dotGrey
-		btnKillPumps.Text = "Вырубить"
-	end
-end
-
-local function disableNearbyPumps()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local myPos = hrp and hrp.Position
-	local limit = getActiveRange()
-	local triggeredCount = 0
-	local now = tick()
-
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
-			local pos = getInteractableWorldPos(obj)
-			local dist = (myPos and pos) and (pos - myPos).Magnitude or 0
-
-			if not myPos or dist <= limit then
-				local state = getPumpState(obj)
-				local lastHit = promptCooldowns[obj] or 0
-
-				if state == "ON" and (now - lastHit) > 1.2 then
-					promptCooldowns[obj] = now
-					task.spawn(triggerPromptInstant, obj)
-					triggeredCount = triggeredCount + 1
-				end
-			end
-		end
-	end
-
-	return triggeredCount
-end
-
-local function findPumpConsolePosition()
-	local positions = {}
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
-			local pos = getInteractableWorldPos(obj)
-			if pos then
-				table.insert(positions, pos)
-			end
-		end
-	end
-
-	if #positions == 0 then return nil end
-
-	local sum = Vector3.zero
-	for _, p in ipairs(positions) do
-		sum = sum + p
-	end
-	return (sum / #positions) + Vector3.new(0, 2.5, 0)
-end
-
-task.spawn(function()
-	while screenGui and screenGui.Parent do
-		pcall(refreshPumpIndicator)
-
-		if autoPumpSabotage then
-			local count = disableNearbyPumps()
-			if count > 0 then
-				setStatus("Сброшено насосов: " .. tostring(count), C.ok)
-			end
-			task.wait(0.25)
-		else
-			task.wait(0.35)
-		end
-	end
-end)
-
---------------------------------------------------------------------
--- СКАНЕР КНОПОК ГЛАВНОГО ПУЛЬТА И АВТО-НАЖАТИЕ
---------------------------------------------------------------------
-local autoConsoleTargets = {}
-local consoleAutoButtons = {}
-
-local GENERIC_PART_NAMES = {
-	part = true, union = true, meshpart = true, wedgepart = true,
-	button = true, btn = true, switch = true, handle = true,
-	attachment = true, model = true, main = true, base = true,
-	proximityprompt = true, clickdetector = true,
-}
-
-local function findSurfaceLabelText(container)
-	if not container then return nil end
-	for _, d in ipairs(container:GetDescendants()) do
-		if d:IsA("TextLabel") and d.Visible then
-			local t = string.match(d.Text or "", "^%s*(.-)%s*$")
-			if t ~= "" and #t <= 24 then
-				return t
-			end
-		end
-	end
-	return nil
-end
-
-local function getControlDisplayName(inst)
-	if inst:IsA("ProximityPrompt") then
-		local objT = string.match(inst.ObjectText or "", "^%s*(.-)%s*$")
-		local actT = string.match(inst.ActionText or "", "^%s*(.-)%s*$")
-		if objT ~= "" and actT ~= "" and objT ~= actT then
-			return objT .. " (" .. actT .. ")"
-		elseif objT ~= "" then
-			return objT
-		elseif actT ~= "" then
-			return actT
-		end
-	end
-
-	local parent = inst.Parent
-	local surfaceText = findSurfaceLabelText(parent)
-	if surfaceText then
-		local pName = parent and parent.Name or ""
-		if pName ~= "" and not GENERIC_PART_NAMES[string.lower(pName)] then
-			return pName .. " [" .. surfaceText .. "]"
-		end
-		return surfaceText
-	end
-
-	local cur = parent
-	for _ = 1, 3 do
-		if not cur or cur == Workspace then break end
-		local n = cur.Name
-		if n ~= "" and not GENERIC_PART_NAMES[string.lower(n)] then
-			return n
-		end
-		cur = cur.Parent
-	end
-
-	return inst.ClassName == "ProximityPrompt" and "Кнопка [E]" or "Кнопка [Клик]"
-end
-
-local function triggerControlOnce(inst)
-	if not inst or not inst.Parent then return false end
-	if inst:IsA("ProximityPrompt") then
-		return triggerPromptInstant(inst)
-	elseif inst:IsA("ClickDetector") then
-		return triggerClickDetector(inst)
-	end
-	return false
-end
-
-function scanNearbyControls()
-	for _, child in ipairs(consoleScroll:GetChildren()) do
-		if child:IsA("Frame") or child:IsA("TextLabel") then
-			child:Destroy()
-		end
-	end
-	table.clear(consoleAutoButtons)
-
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		setStatus("Персонаж не найден", C.warn)
-		return
-	end
-
-	local myPos = hrp.Position
-	local limit = getActiveRange()
-	local found = {}
-
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
-			local pos = getInteractableWorldPos(obj)
-			if pos then
-				local dist = (pos - myPos).Magnitude
-				if dist <= limit then
-					table.insert(found, {
-						inst = obj,
-						dist = dist,
-						name = getControlDisplayName(obj),
-					})
-				end
-			end
-		end
-	end
-
-	table.sort(found, function(a, b)
-		return a.dist < b.dist
-	end)
-
-	if #found == 0 then
-		local emptyLbl = Instance.new("TextLabel")
-		emptyLbl.Size = UDim2.new(1, -6, 0, 26)
-		emptyLbl.BackgroundTransparency = 1
-		emptyLbl.Text = "Кнопок ближе " .. limit .. "м не найдено"
-		emptyLbl.TextColor3 = C.muted
-		emptyLbl.Font = Enum.Font.Gotham
-		emptyLbl.TextSize = 11
-		emptyLbl.Parent = consoleScroll
-		setStatus("Рядом кнопок нет", C.warn)
-		return
-	end
-
-	for idx, item in ipairs(found) do
-		local row = makeRow(consoleScroll, 25, idx)
-
-		local nameLbl = Instance.new("TextLabel")
-		nameLbl.Size = UDim2.new(1, -86, 1, 0)
-		nameLbl.Position = UDim2.new(0, 2, 0, 0)
-		nameLbl.BackgroundTransparency = 1
-		nameLbl.Text = string.format("[%dм] %s", math.floor(item.dist + 0.5), item.name)
-		nameLbl.TextColor3 = C.text
-		nameLbl.Font = Enum.Font.Gotham
-		nameLbl.TextSize = 11
-		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		nameLbl.Parent = row
-
-		local btnOnce = makeButton(row, "Жми", UDim2.new(0, 38, 1, 0), UDim2.new(1, -82, 0, 0), C.purple)
-		btnOnce.TextSize = 10
-		btnOnce.MouseButton1Click:Connect(function()
-			triggerControlOnce(item.inst)
-			setStatus("Нажато: " .. item.name, C.ok)
-		end)
-
-		local isAuto = autoConsoleTargets[item.inst] == true
-		local btnAuto = makeButton(row, "Авто", UDim2.new(0, 40, 1, 0), UDim2.new(1, -40, 0, 0), isAuto and C.green or C.panel)
-		btnAuto.TextSize = 10
-		addStroke(btnAuto, C.stroke)
-		consoleAutoButtons[item.inst] = btnAuto
-
-		btnAuto.MouseButton1Click:Connect(function()
-			if autoConsoleTargets[item.inst] then
-				autoConsoleTargets[item.inst] = nil
-				btnAuto.BackgroundColor3 = C.panel
-				setStatus("Авто снято: " .. item.name, C.muted)
-			else
-				autoConsoleTargets[item.inst] = true
-				btnAuto.BackgroundColor3 = C.green
-				setStatus("Авто-клик: " .. item.name, C.ok)
-			end
-		end)
-	end
-
-	setStatus("Найдено кнопок: " .. tostring(#found), C.ok)
-end
-
-task.spawn(function()
-	while screenGui and screenGui.Parent do
-		local anyActive = false
-		local limit = getActiveRange()
-		for inst in pairs(autoConsoleTargets) do
-			if not inst or not inst.Parent then
-				autoConsoleTargets[inst] = nil
-			else
-				anyActive = true
-				local char = player.Character
-				local hrp = char and char:FindFirstChild("HumanoidRootPart")
-				local pos = getInteractableWorldPos(inst)
-
-				if not hrp or not pos or (pos - hrp.Position).Magnitude <= limit then
-					task.spawn(triggerControlOnce, inst)
-				end
-			end
-		end
-		task.wait(anyActive and 0.25 or 0.45)
-	end
-end)
-
---------------------------------------------------------------------
--- КОМПАКТНОЕ ПРОЗРАЧНОЕ ОКНО ЧАТ-ЛОГА
---------------------------------------------------------------------
-local alphaModes = {0.55, 0.82, 0.20}
-local alphaIndex = 1
-
-local chatFrame = Instance.new("Frame")
-chatFrame.Size = UDim2.new(0, 325, 0, 195)
-chatFrame.Position = UDim2.new(0, 330, 0.20, 0)
-chatFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-chatFrame.BackgroundTransparency = alphaModes[alphaIndex]
-chatFrame.BorderSizePixel = 0
-chatFrame.Visible = false
-chatFrame.Parent = screenGui
-addCorner(chatFrame, 8)
-local chatFrameStroke = addStroke(chatFrame, C.stroke, 0.6)
-
-local chatHeader = Instance.new("Frame")
-chatHeader.Size = UDim2.new(1, -12, 0, 22)
-chatHeader.Position = UDim2.new(0, 6, 0, 4)
-chatHeader.BackgroundTransparency = 1
-chatHeader.Active = true
-chatHeader.Parent = chatFrame
-
-local chatTitle = Instance.new("TextLabel")
-chatTitle.Size = UDim2.new(1, -174, 1, 0)
-chatTitle.BackgroundTransparency = 1
-chatTitle.Text = "Чат-лог"
-chatTitle.TextColor3 = C.muted
-chatTitle.TextStrokeTransparency = 0.6
-chatTitle.Font = Enum.Font.GothamBold
-chatTitle.TextSize = 11
-chatTitle.TextXAlignment = Enum.TextXAlignment.Left
-chatTitle.Parent = chatHeader
-
-local function makeSubtleBtn(parent, text, size, pos, textColor)
-	local b = Instance.new("TextButton")
-	b.Size = size
-	b.Position = pos
-	b.BackgroundColor3 = C.panel
-	b.BackgroundTransparency = 0.45
-	b.BorderSizePixel = 0
-	b.Text = text
-	b.TextColor3 = textColor or C.text
-	b.Font = Enum.Font.GothamMedium
-	b.TextSize = 10
-	b.Parent = parent
-	addCorner(b, 5)
-	return b
-end
-
-local chatTransBtn = makeSubtleBtn(chatHeader, "RU:ВКЛ", UDim2.new(0, 50, 0, 20), UDim2.new(1, -169, 0, 1), C.ok)
-local chatAlphaBtn = makeSubtleBtn(chatHeader, "Прозр.", UDim2.new(0, 46, 0, 20), UDim2.new(1, -116, 0, 1), C.text)
-local chatClearBtn = makeSubtleBtn(chatHeader, "Очист.", UDim2.new(0, 44, 0, 20), UDim2.new(1, -67, 0, 1), C.muted)
-local chatCloseBtn = makeSubtleBtn(chatHeader, "X", UDim2.new(0, 20, 0, 20), UDim2.new(1, -20, 0, 1), C.muted)
-makeDraggable(chatHeader, chatFrame)
-
-local chatScroll = Instance.new("ScrollingFrame")
-chatScroll.Size = UDim2.new(1, -12, 1, -61)
-chatScroll.Position = UDim2.new(0, 6, 0, 29)
-chatScroll.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
-chatScroll.BackgroundTransparency = 0.72
-chatScroll.BorderSizePixel = 0
-chatScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-chatScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-chatScroll.ScrollBarThickness = 3
-chatScroll.ScrollBarImageTransparency = 0.45
-chatScroll.Parent = chatFrame
-addCorner(chatScroll, 6)
-
-local chatScrollPad = Instance.new("UIPadding")
-chatScrollPad.PaddingTop = UDim.new(0, 4)
-chatScrollPad.PaddingBottom = UDim.new(0, 4)
-chatScrollPad.PaddingLeft = UDim.new(0, 6)
-chatScrollPad.PaddingRight = UDim.new(0, 6)
-chatScrollPad.Parent = chatScroll
-
-local chatScrollLayout = Instance.new("UIListLayout")
-chatScrollLayout.Padding = UDim.new(0, 2)
-chatScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
-chatScrollLayout.Parent = chatScroll
-
-local inputRow = Instance.new("Frame")
-inputRow.Size = UDim2.new(1, -12, 0, 24)
-inputRow.Position = UDim2.new(0, 6, 1, -28)
-inputRow.BackgroundTransparency = 1
-inputRow.Parent = chatFrame
-
-local ruInputBox = Instance.new("TextBox")
-ruInputBox.Size = UDim2.new(1, -46, 1, 0)
-ruInputBox.Position = UDim2.new(0, 0, 0, 0)
-ruInputBox.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
-ruInputBox.BackgroundTransparency = 0.45
-ruInputBox.BorderSizePixel = 0
-ruInputBox.Text = ""
-ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
-ruInputBox.PlaceholderColor3 = C.muted
-ruInputBox.TextColor3 = C.text
-ruInputBox.Font = Enum.Font.Gotham
-ruInputBox.TextSize = 11
-ruInputBox.TextXAlignment = Enum.TextXAlignment.Left
-ruInputBox.ClearTextOnFocus = false
-ruInputBox.Parent = inputRow
-addCorner(ruInputBox, 5)
-addStroke(ruInputBox, C.stroke, 0.6)
-
-local inputPad = Instance.new("UIPadding")
-inputPad.PaddingLeft = UDim.new(0, 6)
-inputPad.PaddingRight = UDim.new(0, 6)
-inputPad.Parent = ruInputBox
-
-local sendEnBtn = makeSubtleBtn(inputRow, "EN", UDim2.new(0, 42, 1, 0), UDim2.new(1, -42, 0, 0), C.ok)
-
---------------------------------------------------------------------
--- ЛОГИКА ЧАТ-ЛОГА И ДВУСТОРОННЕГО ПЕРЕВОДА
---------------------------------------------------------------------
-local messageItems = {}
-local recentMap = {}
-local translationCache = {}
-local translateEnabled = true
-local msgCounter = 0
-
-local httpRequest = (syn and syn.request)
-	or (http and http.request)
-	or http_request
-	or (fluxus and fluxus.request)
-	or request
-
-local function smartHttpGet(url)
-	if type(httpRequest) == "function" then
-		local ok, res = pcall(httpRequest, {
-			Url = url,
-			Method = "GET",
-			Headers = {
-				["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-				["Accept"] = "application/json, text/plain, */*",
-			},
-		})
-		if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
-			local code = tonumber(res.StatusCode) or 200
-			if code >= 200 and code < 300 then
-				return res.Body
-			end
-		end
-	end
-
-	local ok2, body = pcall(function()
-		return game:HttpGet(url)
-	end)
-	if ok2 and type(body) == "string" and body ~= "" then
-		return body
-	end
-
-	return nil
-end
-
-local function escapeRich(str)
-	str = tostring(str or "")
-	str = string.gsub(str, "&", "&amp;")
-	str = string.gsub(str, "<", "&lt;")
-	str = string.gsub(str, ">", "&gt;")
-	return str
-end
-
-local function colorToHex(color)
-	return string.format(
-		"#%02X%02X%02X",
-		math.clamp(math.floor(color.R * 255), 0, 255),
-		math.clamp(math.floor(color.G * 255), 0, 255),
-		math.clamp(math.floor(color.B * 255), 0, 255)
-	)
-end
-
-local function needsTranslationToRu(str)
-	if string.match(str, "[A-Za-z]") then
-		return true
-	end
-	for b1 in string.gmatch(str, "([\194-\244])[\128-\191]") do
-		local byte1 = string.byte(b1)
-		if byte1 ~= 208 and byte1 ~= 209 then
-			return true
-		end
-	end
-	return false
-end
-
-local function tryGoogleTranslate(text, sourceLang, targetLang)
-	local encoded = HttpService:UrlEncode(text)
-	local url = string.format(
-		"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
-		sourceLang,
-		targetLang,
-		encoded
-	)
-
-	local raw = smartHttpGet(url)
-	if not raw then return nil end
-
-	local okJson, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okJson or type(data) ~= "table" or type(data[1]) ~= "table" then
-		return nil
-	end
-
-	local parts = {}
-	for _, seg in ipairs(data[1]) do
-		if type(seg) == "table" and seg[1] ~= nil then
-			table.insert(parts, tostring(seg[1]))
-		end
-	end
-
-	local translated = table.concat(parts, "")
-	if translated ~= "" then
-		return translated
-	end
-	return nil
-end
-
-local function tryMyMemoryTranslate(text, sourceLang, targetLang)
-	local src = (sourceLang == "auto") and "en" or sourceLang
-	local encoded = HttpService:UrlEncode(text)
-	local url = string.format(
-		"https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s",
-		encoded,
-		src,
-		targetLang
-	)
-
-	local raw = smartHttpGet(url)
-	if not raw then return nil end
-
-	local okJson, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
-		return nil
-	end
-
-	local translated = tostring(data.responseData.translatedText or "")
-	if translated ~= "" and not string.find(translated, "MYMEMORY WARNING", 1, true) then
-		return translated
-	end
-	return nil
-end
-
-local function translateText(text, sourceLang, targetLang)
-	local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
-	if translationCache[cacheKey] then
-		return translationCache[cacheKey]
-	end
-
-	local translated = tryGoogleTranslate(text, sourceLang, targetLang)
-		or tryMyMemoryTranslate(text, sourceLang, targetLang)
-
-	if translated and translated ~= "" then
-		translationCache[cacheKey] = translated
-		return translated
-	end
-
-	return nil
-end
-
-local function sendToGameChat(msg)
-	local sent = false
 	pcall(function()
-		local TextChatService = game:GetService("TextChatService")
-		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-			local channels = TextChatService:FindFirstChild("TextChannels")
-			local general = channels and (channels:FindFirstChild("RBXGeneral") or channels:GetChildren()[1])
-			if general and general:IsA("TextChannel") then
-				general:SendAsync(msg)
-				sent = true
-			end
+		prompt.RequiresLineOfSight = false
+		if origDist < SETTINGS.RANGE then
+			prompt.MaxActivationDistance = SETTINGS.RANGE
 		end
 	end)
 
-	if not sent then
-		pcall(function()
-			local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
-			local sayMsg = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
-			if sayMsg and sayMsg:IsA("RemoteEvent") then
-				sayMsg:FireServer(msg, "All")
-				sent = true
-			end
-		end)
+	if type(fireproximityprompt) == "function" then
+		local ok = pcall(fireproximityprompt, prompt)
+		pcall(function() prompt.RequiresLineOfSight = origLos end)
+		if ok then return true end
 	end
 
-	return sent
-end
-
-local function scrollChatBottom()
-	task.defer(function()
-		if chatScroll and chatScroll.Parent then
-			local maxY = math.max(0, chatScroll.AbsoluteCanvasSize.Y - chatScroll.AbsoluteWindowSize.Y)
-			chatScroll.CanvasPosition = Vector2.new(0, maxY + 40)
-		end
+	local okFb = pcall(function()
+		prompt.HoldDuration = 0
+		prompt:InputHoldBegin()
+		task.wait(0.05)
+		prompt:InputHoldEnd()
 	end)
+
+	pcall(function()
+		prompt.HoldDuration = origHold
+		prompt.RequiresLineOfSight = origLos
+	end)
+
+	return okFb
 end
 
-local function addChatLog(senderName, text, teamName, teamColor, channelTag)
-	if not text or text == "" then return end
+local function refreshIndicator()
+	local onCount = 0
+	local offCount = 0
 
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj) then
+			local st = getCoolantState(obj)
+			if st == "ON" then
+				onCount = onCount + 1
+			elseif st == "OFF" then
+				offCount = offCount + 1
+			end
+		end
+	end
+
+	if onCount > 0 then
+		statusDot.BackgroundColor3 = C.dotGreen
+		btnKillCool.Text = string.format("Вырубить (%d)", onCount)
+	elseif offCount > 0 then
+		statusDot.BackgroundColor3 = C.dotRed
+		btnKillCool.Text = "Вырубить"
+	else
+		statusDot.BackgroundColor3 = C.dotGrey
+		btnKillCool.Text = "Вырубить"
+	end
+end
+
+local function disableCoolantNow()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local myPos = hrp and hrp.Position
 	local now = tick()
-	local dedupKey = string.lower(tostring(senderName)) .. "|" .. tostring(text)
-	if recentMap[dedupKey] and (now - recentMap[dedupKey]) < 1.5 then
-		return
-	end
-	recentMap[dedupKey] = now
+	local fired = 0
 
-	msgCounter = msgCounter + 1
-	local timeStr = os.date("%H:%M")
-	local nameHex = teamColor and colorToHex(teamColor) or "#7DD3FC"
-	local tagStr = ""
-
-	if channelTag and channelTag ~= "" and channelTag ~= "All" and channelTag ~= "RBXGeneral" then
-		tagStr = string.format('<font color="#FBBF24">[%s]</font> ', escapeRich(channelTag))
-	end
-
-	local teamStr = ""
-	if teamName and teamName ~= "" then
-		teamStr = string.format('<font color="%s">[%s]</font> ', nameHex, escapeRich(teamName))
-	end
-
-	local baseLine = string.format(
-		'<font color="#94A3B8">[%s]</font> %s%s<font color="%s"><b>%s</b></font>: %s',
-		timeStr,
-		tagStr,
-		teamStr,
-		nameHex,
-		escapeRich(senderName),
-		escapeRich(text)
-	)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.LayoutOrder = msgCounter
-	lbl.Size = UDim2.new(1, -4, 0, 0)
-	lbl.AutomaticSize = Enum.AutomaticSize.Y
-	lbl.BackgroundTransparency = 1
-	lbl.RichText = true
-	lbl.TextWrapped = true
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.TextYAlignment = Enum.TextYAlignment.Top
-	lbl.Font = Enum.Font.Gotham
-	lbl.TextSize = 11
-	lbl.TextColor3 = C.text
-	lbl.TextStrokeTransparency = 0.55
-	lbl.Text = baseLine
-	lbl.Parent = chatScroll
-
-	table.insert(messageItems, lbl)
-	if #messageItems > SETTINGS.MAX_CHAT_MESSAGES then
-		local oldest = table.remove(messageItems, 1)
-		if oldest then oldest:Destroy() end
-	end
-
-	scrollChatBottom()
-
-	if translateEnabled and needsTranslationToRu(text) then
-		task.spawn(function()
-			local translated = translateText(text, "auto", "ru")
-			if translated and lbl and lbl.Parent then
-				if string.lower(translated) ~= string.lower(text) then
-					lbl.Text = baseLine .. string.format('\n<font color="#86EFAC">↳ %s</font>', escapeRich(translated))
-					scrollChatBottom()
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj) then
+			local pos = getWorldPos(obj)
+			if not myPos or not pos or (pos - myPos).Magnitude <= SETTINGS.RANGE then
+				if getCoolantState(obj) == "ON" and (now - (promptCooldowns[obj] or 0)) > 1.0 then
+					promptCooldowns[obj] = now
+					task.spawn(triggerPrompt, obj)
+					fired = fired + 1
 				end
 			end
-		end)
+		end
 	end
+
+	return fired
 end
 
-local function submitRussianToEnglish()
-	local rawText = string.match(ruInputBox.Text or "", "^%s*(.-)%s*$")
-	if rawText == "" then return end
-
-	ruInputBox.Text = ""
-	ruInputBox.PlaceholderText = "Перевод на EN..."
-
-	task.spawn(function()
-		local enText = translateText(rawText, "ru", "en")
-		if not enText then
-			ruInputBox.PlaceholderText = "Ошибка перевода"
-			task.wait(2.0)
-			if ruInputBox and ruInputBox.Parent then
-				ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
-			end
-			return
-		end
-
-		if type(setclipboard) == "function" then
-			pcall(setclipboard, enText)
-		end
-
-		local sent = sendToGameChat(enText)
-		if ruInputBox and ruInputBox.Parent then
-			ruInputBox.PlaceholderText = (sent and "Отправлено: " or "Скопировано: ") .. enText
-			task.wait(2.4)
-			if ruInputBox and ruInputBox.Parent then
-				ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
+local function findCoolantCenter()
+	local sum, n = Vector3.zero, 0
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and isCoolantPrompt(obj) then
+			local pos = getWorldPos(obj)
+			if pos then
+				sum = sum + pos
+				n = n + 1
 			end
 		end
-	end)
-end
-
-ruInputBox.FocusLost:Connect(function(enterPressed)
-	if enterPressed then
-		submitRussianToEnglish()
 	end
-end)
-
-sendEnBtn.MouseButton1Click:Connect(submitRussianToEnglish)
-
-local function hookPlayerChat(plr)
-	plr.Chatted:Connect(function(msg, recipient)
-		local teamName = plr.Team and plr.Team.Name or nil
-		local teamColor = plr.Team and plr.Team.TeamColor.Color or nil
-		local tag = recipient and ("ЛС -> " .. recipient.Name) or nil
-		addChatLog(plr.Name, msg, teamName, teamColor, tag)
-	end)
+	return n > 0 and (sum / n) or nil
 end
 
-for _, plr in ipairs(Players:GetPlayers()) do
-	hookPlayerChat(plr)
+local function setAutoCoolantState(state)
+	autoCoolant = state
+	btnAutoCool.Text = state and "Авто: ВКЛ" or "Авто: ВЫКЛ"
+	btnAutoCool.BackgroundColor3 = state and C.green or C.panel
 end
-Players.PlayerAdded:Connect(hookPlayerChat)
-
-pcall(function()
-	local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
-	local onMessage = chatEvents and chatEvents:FindFirstChild("OnMessageDoneFiltering")
-	if onMessage and onMessage:IsA("RemoteEvent") then
-		onMessage.OnClientEvent:Connect(function(data, channelName)
-			if type(data) ~= "table" then return end
-			local sender = data.FromSpeaker or "Unknown"
-			local plr = Players:FindFirstChild(sender)
-			local teamName = plr and plr.Team and plr.Team.Name or nil
-			local teamColor = plr and plr.Team and plr.Team.TeamColor.Color or nil
-			addChatLog(sender, data.Message or "", teamName, teamColor, channelName or data.OriginalChannel)
-		end)
-	end
-end)
-
-pcall(function()
-	local TextChatService = game:GetService("TextChatService")
-	TextChatService.MessageReceived:Connect(function(textChatMessage)
-		local src = textChatMessage.TextSource
-		local plr = src and Players:GetPlayerByUserId(src.UserId) or nil
-		local sender = plr and plr.Name or (src and src.Name) or "Система"
-		local teamName = plr and plr.Team and plr.Team.Name or nil
-		local teamColor = plr and plr.Team and plr.Team.TeamColor.Color or nil
-		local channel = textChatMessage.TextChannel and textChatMessage.TextChannel.Name or nil
-		addChatLog(sender, textChatMessage.Text or "", teamName, teamColor, channel)
-	end)
-end)
-
-local function syncTranslateUI()
-	chatTransBtn.Text = translateEnabled and "RU:ВКЛ" or "RU:ВЫКЛ"
-	chatTransBtn.TextColor3 = translateEnabled and C.ok or C.muted
-	btnChatTabTrans.Text = translateEnabled and "Перевод RU: ВКЛ" or "Перевод RU: ВЫКЛ"
-	btnChatTabTrans.BackgroundColor3 = translateEnabled and C.green or C.panel
-end
-
-local function cycleChatAlpha()
-	alphaIndex = alphaIndex + 1
-	if alphaIndex > #alphaModes then
-		alphaIndex = 1
-	end
-	local a = alphaModes[alphaIndex]
-	chatFrame.BackgroundTransparency = a
-	chatScroll.BackgroundTransparency = math.min(0.92, a + 0.17)
-	chatFrameStroke.Transparency = math.min(0.9, a + 0.05)
-end
-
-local function clearChatHistory()
-	for _, lbl in ipairs(messageItems) do
-		if lbl then lbl:Destroy() end
-	end
-	table.clear(messageItems)
-	table.clear(recentMap)
-end
-
-local function setChatVisible(state)
-	chatFrame.Visible = state
-	btnChatToggle.Text = state and "Скрыть окно чата" or "Открыть окно чата"
-end
-
-btnChatToggle.MouseButton1Click:Connect(function()
-	setChatVisible(not chatFrame.Visible)
-end)
-
-chatCloseBtn.MouseButton1Click:Connect(function()
-	setChatVisible(false)
-end)
-
-chatTransBtn.MouseButton1Click:Connect(function()
-	translateEnabled = not translateEnabled
-	syncTranslateUI()
-end)
-
-btnChatTabTrans.MouseButton1Click:Connect(function()
-	translateEnabled = not translateEnabled
-	syncTranslateUI()
-end)
-
-chatAlphaBtn.MouseButton1Click:Connect(cycleChatAlpha)
-btnChatTabAlpha.MouseButton1Click:Connect(cycleChatAlpha)
-
-chatClearBtn.MouseButton1Click:Connect(clearChatHistory)
-btnChatTabClear.MouseButton1Click:Connect(clearChatHistory)
 
 --------------------------------------------------------------------
--- ЛОГИКА ТЕЛЕПОРТА И АВТО-УНИЧТОЖЕНИЯ ТРУБ
+-- СКРЫТАЯ ПОЗИЦИЯ ПОД ЗЕМЛЁЙ И ПОСТЕПЕННОЕ ОТКЛЮЧЕНИЕ
 --------------------------------------------------------------------
-function startQuickTP(targetPos, label)
+local function stopAll(skipLift)
+	local wasUnder = underActive
+	local lift = underLiftY
+	underActive = false
+	underLiftY = 0
+	gradualActive = false
+	taskId = taskId + 1
+	setNoClip(false)
+	btnCoolUnder.Text = "Охлаждение (под землю)"
+	btnCoolUnder.BackgroundColor3 = C.purple
+	btnFloorHere.Text = "Под пол (-8.5)"
+	btnFloorHere.BackgroundColor3 = C.teal
+	btnGradual.BackgroundColor3 = C.panel
+
+	local char = player.Character
+	if wasUnder and lift > 0 and not skipLift then
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			hrp.CFrame = hrp.CFrame + Vector3.new(0, lift, 0)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+end
+
+local function enterUnderground(centerPos, liftOnExit, statusText)
 	stopAll(true)
 	local myId = taskId
+	underActive = true
+	underLiftY = liftOnExit and SETTINGS.UNDER_GROUND_DEPTH or 0
+	setAutoCoolantState(true)
+
+	btnCoolUnder.Text = "Под землёй: ВКЛ"
+	btnCoolUnder.BackgroundColor3 = C.green
 
 	task.spawn(function()
 		local _, hrp, hum = getCharacter()
 		if not hrp or not hum or hum.Health <= 0 then
 			setStatus("Персонаж не готов", C.warn)
+			stopAll(true)
 			return
 		end
 
 		pcall(function()
-			player:RequestStreamAroundAsync(targetPos, SETTINGS.STREAM_TIMEOUT)
+			player:RequestStreamAroundAsync(centerPos, SETTINGS.STREAM_TIMEOUT)
 		end)
 
-		local extraY = extraHeightModes[extraHeightIndex]
-		local dest = CFrame.new(targetPos + Vector3.new(0, extraY, 0))
-		local started = tick()
+		local holdCF = CFrame.new(centerPos - Vector3.new(0, SETTINGS.UNDER_GROUND_DEPTH, 0))
+		setNoClip(true)
+		setStatus(statusText, C.ok)
 
-		while taskId == myId and (tick() - started) < SETTINGS.HOLD_TIME do
-			if not hrp.Parent or hum.Health <= 0 then break end
-
-			hrp.CFrame = dest
+		while taskId == myId and underActive do
+			if not hrp.Parent or hum.Health <= 0 then
+				break
+			end
+			hrp.CFrame = holdCF
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
-
-			if not hum.SeatPart and hum.FloorMaterial ~= Enum.Material.Air then
-				hum:ChangeState(Enum.HumanoidStateType.Jumping)
-			end
-
-			local left = SETTINGS.HOLD_TIME - (tick() - started)
-			setStatus(string.format("%s (%.1fс)", label, math.max(0, left)), C.warn)
-			task.wait(SETTINGS.HOLD_STEP)
+			RunService.Heartbeat:Wait()
 		end
 
 		if taskId == myId then
-			setStatus("На месте: " .. label, C.ok)
+			stopAll(false)
+			setStatus("Выход из-под земли", C.muted)
 		end
 	end)
 end
 
-local function processPipe(pipe, myId, cycleNum)
-	pcall(function()
-		player:RequestStreamAroundAsync(pipe.pos, SETTINGS.STREAM_TIMEOUT)
-	end)
-
-	local basePos = pipe.pos + Vector3.new(0, SETTINGS.PIPE_OFFSET_Y, 0)
-	local prefix = cycleNum and string.format("[К%d] ", cycleNum) or ""
-
-	while taskId == myId do
-		local _, hrp, hum = getCharacter()
-		if not hrp or not hum then
-			task.wait(0.2)
-		elseif hum.Health <= 0 then
-			setStatus(prefix .. "Труба " .. pipe.id .. ": респавн", C.warn)
-			waitAlive(myId)
-		else
-			local damaged = false
-			local armed = false
-			local stableAt = tick()
-			local lastHp = hum.Health
-			local lastHit = 0
-			local angle = 0
-
-			local hpConn = hum.HealthChanged:Connect(function(newHp)
-				if newHp <= 0 then return end
-				local dist = (hrp.Position - basePos).Magnitude
-				if armed and dist <= SETTINGS.MAX_DIST and (lastHp - newHp) >= SETTINGS.MIN_DAMAGE then
-					damaged = true
-				else
-					lastHp = newHp
-				end
-			end)
-
-			setNoClip(true)
-
-			while taskId == myId and not damaged and hum.Health > 0 and hrp.Parent do
-				local dist = (hrp.Position - basePos).Magnitude
-				if dist > SETTINGS.MAX_DIST then
-					armed = false
-					stableAt = tick()
-					lastHp = hum.Health
-					setStatus(prefix .. "Труба " .. pipe.id .. ": возврат...", C.warn)
-				elseif not armed then
-					local passed = tick() - stableAt
-					if passed >= SETTINGS.STABILIZE_TIME then
-						armed = true
-						lastHp = hum.Health
-						setStatus(prefix .. "Труба " .. pipe.id .. ": авто-удар", C.ok)
-					else
-						setStatus(string.format("%sТруба %d: %.1fс", prefix, pipe.id, SETTINGS.STABILIZE_TIME - passed), C.blue)
-					end
-				end
-
-				angle = angle + 1.2
-				local offset = Vector3.new(math.cos(angle) * SETTINGS.JIGGLE, 0, math.sin(angle) * SETTINGS.JIGGLE)
-				hrp.CFrame = CFrame.new(basePos + offset)
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				hrp.AssemblyAngularVelocity = Vector3.zero
-
-				if (tick() - lastHit) >= SETTINGS.HIT_DELAY then
-					lastHit = tick()
-					autoAimAndFire(hrp, pipe.pos)
-				end
-
-				task.wait(SETTINGS.PIPE_LOOP_STEP)
-			end
-
-			hpConn:Disconnect()
-			setNoClip(false)
-
-			if damaged then
-				setStatus(prefix .. "Труба " .. pipe.id .. " сломана", C.ok)
-				task.wait(SETTINGS.NEXT_PIPE_DELAY)
-				return true
-			end
-		end
+-- Постепенное отключение доступных переключателей рядом (по очереди с паузой)
+local function runGradualShutdown()
+	if gradualActive then
+		gradualActive = false
+		btnGradual.BackgroundColor3 = C.panel
+		setStatus("Постепенное выкл. остановлено", C.muted)
+		return
 	end
 
-	return false
-end
-
-function startPipeList(list, repeatLoop)
-	stopAll(true)
-	local myId = taskId
-
-	if repeatLoop then
-		pipeLoopActive = true
-		setPipeLoopUI(true)
-	end
+	gradualActive = true
+	btnGradual.BackgroundColor3 = C.green
+	setStatus("Постепенное выкл...", C.warn)
 
 	task.spawn(function()
-		local cycle = 0
-		local ok, err = pcall(function()
-			while taskId == myId do
-				cycle = cycle + 1
-				for _, pipe in ipairs(list) do
-					if taskId ~= myId then break end
-					processPipe(pipe, myId, repeatLoop and cycle or nil)
-				end
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local myPos = hrp and hrp.Position
+		local queue = {}
 
-				if not repeatLoop or taskId ~= myId then
-					break
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
+				local pos = getWorldPos(obj)
+				if pos and (not myPos or (pos - myPos).Magnitude <= SETTINGS.RANGE) then
+					table.insert(queue, obj)
 				end
-
-				local waitSec = LOOP_DELAY_MODES[loopDelayIndex]
-				local waitStart = tick()
-				while taskId == myId and (tick() - waitStart) < waitSec do
-					local left = math.ceil(waitSec - (tick() - waitStart))
-					setStatus(string.format("Круг %d готов • след. через %dс", cycle, left), C.warn)
-					task.wait(0.25)
-				end
-			end
-		end)
-
-		setNoClip(false)
-		if taskId == myId then
-			pipeLoopActive = false
-			setPipeLoopUI(false)
-			if not ok then
-				warn("[Naramato Error]:", err)
-				setStatus("Ошибка (см. F9)", C.red)
-			else
-				setStatus("Все 10 труб пройдены", C.ok)
 			end
 		end
+
+		local count = 0
+		for _, inst in ipairs(queue) do
+			if not gradualActive or not inst or not inst.Parent then break end
+			if inst:IsA("ProximityPrompt") then
+				triggerPrompt(inst)
+				count = count + 1
+			elseif inst:IsA("ClickDetector") and type(fireclickdetector) == "function" then
+				pcall(fireclickdetector, inst)
+				count = count + 1
+			end
+			setStatus("Отключено шагов: " .. tostring(count), C.ok)
+			task.wait(SETTINGS.STEP_DELAY)
+		end
+
+		gradualActive = false
+		btnGradual.BackgroundColor3 = C.panel
+		setStatus("Готово (шагов: " .. tostring(count) .. ")", C.ok)
 	end)
 end
 
---------------------------------------------------------------------
--- ПРИВЯЗКА ДЕЙСТВИЙ КНОПОК
---------------------------------------------------------------------
-btnAllPipes.MouseButton1Click:Connect(function()
-	startPipeList(PIPES, false)
+-- Фоновый цикл индикатора и авто-отключения охлаждения
+task.spawn(function()
+	while screenGui and screenGui.Parent do
+		pcall(refreshIndicator)
+		if autoCoolant then
+			local n = disableCoolantNow()
+			if n > 0 then
+				setStatus("Вырублено насосов: " .. tostring(n), C.ok)
+			end
+		end
+		task.wait(SETTINGS.PUMP_INTERVAL)
+	end
 end)
 
-btnPipeLoop.MouseButton1Click:Connect(function()
-	if pipeLoopActive then
+--------------------------------------------------------------------
+-- КНОПКИ
+--------------------------------------------------------------------
+btnCoolUnder.MouseButton1Click:Connect(function()
+	if underActive then
 		stopAll(false)
-		setStatus("Авто-цикл труб остановлен", C.muted)
+		setStatus("Скрытый режим выключен", C.muted)
+		return
+	end
+	local center = findCoolantCenter()
+	if center then
+		enterUnderground(center, true, "Охлаждение (под землёй)")
 	else
-		startPipeList(PIPES, true)
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			enterUnderground(hrp.Position, true, "Под землёй (авто)")
+		else
+			setStatus("Охлаждение не прогружено", C.warn)
+		end
 	end
 end)
 
-btnLoopPause.MouseButton1Click:Connect(function()
-	loopDelayIndex = loopDelayIndex + 1
-	if loopDelayIndex > #LOOP_DELAY_MODES then
-		loopDelayIndex = 1
+btnFloorHere.MouseButton1Click:Connect(function()
+	if underActive then
+		stopAll(false)
+		setStatus("Возврат на пол", C.muted)
+		return
 	end
-	btnLoopPause.Text = "Пауза: " .. tostring(LOOP_DELAY_MODES[loopDelayIndex]) .. "с"
-end)
-
-btnStop.MouseButton1Click:Connect(function()
-	stopAll(false)
-	setStatus("Остановлено", C.muted)
-end)
-
-btnGen.MouseButton1Click:Connect(function()
-	startQuickTP(POINTS.GEN, "Генератор")
-end)
-
-btnComm.MouseButton1Click:Connect(function()
-	startQuickTP(POINTS.COMM, "Коммуникация")
-end)
-
-btnOuterHatch.MouseButton1Click:Connect(function()
-	startQuickTP(POINTS.OUTER_HATCH, "Внешний люк")
-end)
-
-btnSavePoint.MouseButton1Click:Connect(function()
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hrp then
 		setStatus("Персонаж не найден", C.warn)
 		return
 	end
-
-	customPoint = hrp.Position
-	local fmt = string.format("Vector3.new(%.2f, %.2f, %.2f)", customPoint.X, customPoint.Y, customPoint.Z)
-	print("[Naramato Safe Point] " .. fmt)
-
-	if type(setclipboard) == "function" then
-		pcall(setclipboard, fmt)
-		setStatus("Точка сохранена и скопирована", C.ok)
-	else
-		setStatus("Точка сохранена (см. F9)", C.ok)
-	end
+	enterUnderground(hrp.Position, true, "Под полом (-8.5)")
+	btnFloorHere.Text = "Под полом: ВКЛ"
+	btnFloorHere.BackgroundColor3 = C.green
 end)
 
-btnCustomTP.MouseButton1Click:Connect(function()
-	if not customPoint then
-		setStatus("Сначала нажми 'Задать точку'", C.warn)
-		return
-	end
-	startQuickTP(customPoint, "Своя точка")
+btnKillCool.MouseButton1Click:Connect(function()
+	local n = disableCoolantNow()
+	setStatus(n > 0 and ("Вырублено: " .. tostring(n)) or "Активных насосов нет", n > 0 and C.ok or C.warn)
 end)
 
-btnHeight.MouseButton1Click:Connect(function()
-	extraHeightIndex = extraHeightIndex + 1
-	if extraHeightIndex > #extraHeightModes then
-		extraHeightIndex = 1
-	end
-	btnHeight.Text = "Доп. высота ТП: +" .. tostring(extraHeightModes[extraHeightIndex])
+btnAutoCool.MouseButton1Click:Connect(function()
+	setAutoCoolantState(not autoCoolant)
+	setStatus(autoCoolant and "Авто-охлаждение ВКЛ" or "Авто-охлаждение ВЫКЛ", autoCoolant and C.ok or C.muted)
 end)
 
-btnKillPumps.MouseButton1Click:Connect(function()
-	local count = disableNearbyPumps()
-	if count > 0 then
-		setStatus("Выключено насосов: " .. tostring(count), C.ok)
-		task.delay(0.25, function()
-			pcall(refreshPumpIndicator)
-		end)
-	else
-		setStatus("Нет активных насосов в радиусе", C.warn)
-	end
+btnGradual.MouseButton1Click:Connect(runGradualShutdown)
+
+btnStop.MouseButton1Click:Connect(function()
+	stopAll(false)
+	setAutoCoolantState(false)
+	setStatus("Остановлено", C.muted)
 end)
 
-btnAutoPumps.MouseButton1Click:Connect(function()
-	autoPumpSabotage = not autoPumpSabotage
-	btnAutoPumps.Text = autoPumpSabotage and "Авто: ВКЛ" or "Авто: ВЫКЛ"
-	btnAutoPumps.BackgroundColor3 = autoPumpSabotage and C.green or C.panel
-	setStatus(autoPumpSabotage and "Авто-сброс насосов ВКЛ" or "Авто-сброс насосов ВЫКЛ", autoPumpSabotage and C.ok or C.muted)
+minBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = false
+	openBtn.Visible = true
 end)
 
-btnTpPumps.MouseButton1Click:Connect(function()
-	local pos = findPumpConsolePosition()
-	if not pos then
-		setStatus("Пульт насосов не прогружен", C.warn)
-		return
-	end
-	startQuickTP(pos, "Насосы")
+openBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = true
+	openBtn.Visible = false
 end)
-
-btnUnderFloor.MouseButton1Click:Connect(toggleUnderFloor)
-
-btnSabotageRange.MouseButton1Click:Connect(function()
-	rangeModeIndex = rangeModeIndex + 1
-	if rangeModeIndex > #RANGE_MODES then
-		rangeModeIndex = 1
-	end
-	local r = getActiveRange()
-	btnSabotageRange.Text = "Дист. нажатия: " .. tostring(r) .. "м"
-	setStatus("Радиус сканера и клика: " .. tostring(r) .. "м", C.text)
-	if activeTab == "sabotage" then
-		scanNearbyControls()
-	end
-end)
-
-btnScanConsole.MouseButton1Click:Connect(scanNearbyControls)
-
-btnStopConsoleAuto.MouseButton1Click:Connect(function()
-	table.clear(autoConsoleTargets)
-	for _, btn in pairs(consoleAutoButtons) do
-		if btn and btn.Parent then
-			btn.BackgroundColor3 = C.panel
-		end
-	end
-	setStatus("Авто-клик пульта остановлен", C.muted)
-end)
-
-local function setVisible(state)
-	mainFrame.Visible = state
-	openBtn.Visible = not state
-end
-
-minBtn.MouseButton1Click:Connect(function() setVisible(false) end)
-openBtn.MouseButton1Click:Connect(function() setVisible(true) end)
 
 UserInputService.InputBegan:Connect(function(input, processed)
 	if not processed and input.KeyCode == SETTINGS.TOGGLE_KEY then
-		setVisible(not mainFrame.Visible)
+		local nextState = not mainFrame.Visible
+		mainFrame.Visible = nextState
+		openBtn.Visible = not nextState
 	end
 end)
 
-switchTab("pipes")
-print("[Naramato Hub + Auto Pipe Hit] Загружен успешно")
+print("[Reactor Sabotage] Загружен")
