@@ -1,9 +1,8 @@
--- Reactor Sabotage v6 (Авто-возврат + Отход + Raycast + Сохранение + Мини-HUD + Чат RU<->EN)
+-- Reactor Sabotage v6.1 (Исправлены клики на Android-эмуляторе и защищена инициализация)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
--- Очистка предыдущей копии скрипта при перезапуске
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if type(env.ReactorSabotageCleanup) == "function" then
 	pcall(env.ReactorSabotageCleanup)
@@ -123,8 +122,6 @@ local autoHackActive = false
 local chainActive = false
 local promptCooldowns = {}
 
--- Запоминание активного режима для авто-возврата после респавна
--- mode: nil | "coolant" | "control" | "rotation" | "here"
 local resumeState = {
 	mode = nil,
 	pos = nil,
@@ -198,7 +195,6 @@ local function getWorldPos(inst)
 	return nil
 end
 
--- Проверка толщины перекрытия через Raycast, чтобы не застревать в толстом полу
 local function resolveSafeUndergroundPos(anchorPos, baseDepth)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -225,7 +221,7 @@ local function resolveSafeUndergroundPos(anchorPos, baseDepth)
 end
 
 --------------------------------------------------------------------
--- ИНТЕРФЕЙС И МИНИ-HUD
+-- ИНТЕРФЕЙС (С УНИВЕРСАЛЬНЫМ КЛИКОМ ДЛЯ ПК И ANDROID-ЭМУЛЯТОРА)
 --------------------------------------------------------------------
 local GUI_NAME = "ReactorSabotageGui"
 
@@ -309,7 +305,29 @@ local function addStroke(obj, col, tr)
 	return s
 end
 
-local function makeBtn(parent, text, size, pos, color, order)
+-- Универсальный биндер нажатий (Mouse + Touch + Activated без двойного срабатывания)
+local function bindTap(btn, callback)
+	local lastTap = 0
+	local function fire()
+		local now = tick()
+		if (now - lastTap) < 0.18 then return end
+		lastTap = now
+		local ok, err = pcall(callback)
+		if not ok then
+			warn("[Sabotage Button Error]:", err)
+		end
+	end
+
+	btn.Activated:Connect(fire)
+	btn.MouseButton1Click:Connect(fire)
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			fire()
+		end
+	end)
+end
+
+local function makeBtn(parent, text, size, pos, color, order, onTap)
 	local b = Instance.new("TextButton")
 	b.Size = size
 	if pos then b.Position = pos end
@@ -320,8 +338,13 @@ local function makeBtn(parent, text, size, pos, color, order)
 	b.TextColor3 = Color3.new(1, 1, 1)
 	b.Font = Enum.Font.GothamBold
 	b.TextSize = 11
+	b.Active = true
+	b.Selectable = true
 	b.Parent = parent
 	addCorner(b, 7)
+	if onTap then
+		bindTap(b, onTap)
+	end
 	return b
 end
 
@@ -351,26 +374,26 @@ end
 local function makeDraggable(handle, target)
 	local dragging, dragStart, startPos = false, nil, nil
 	handle.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
 			startPos = target.Position
 		end
 	end)
 	trackConn(UserInputService.InputChanged:Connect(function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local d = input.Position - dragStart
 			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
 	end))
 	trackConn(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
 	end))
 end
 
--- Мини-HUD при сворачивании основного меню
+-- Мини-HUD при сворачивании
 local miniHud = Instance.new("Frame")
 miniHud.Size = UDim2.new(0, 265, 0, 28)
 miniHud.Position = UDim2.new(0, 20, 0.45, 0)
@@ -417,14 +440,14 @@ pad.PaddingLeft = UDim.new(0, 10)
 pad.PaddingRight = UDim.new(0, 10)
 pad.Parent = mainFrame
 
--- Шапка + Датчик температуры
+-- Шапка
 local header = makeRow(mainFrame, 22, 1)
 header.Active = true
 
 local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(0.46, 0, 1, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Sabotage v6"
+titleLbl.Text = "Sabotage v6.1"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 13
@@ -476,7 +499,7 @@ local function setStatus(text, color)
 	statusLbl.TextColor3 = color or C.text
 end
 
--- Live-сканер обстановки (радар + комп + 4 узла)
+-- Live-сканер обстановки
 local scannerCard = Instance.new("Frame")
 scannerCard.LayoutOrder = 3
 scannerCard.Size = UDim2.new(1, 0, 0, 48)
@@ -616,254 +639,6 @@ local btnChatTrans = makeBtn(
 	chatTranslateEnabled and C.green or C.panel,
 	15
 )
-
-btnChatTrans.MouseButton1Click:Connect(function()
-	chatTranslateEnabled = not chatTranslateEnabled
-	btnChatTrans.Text = chatTranslateEnabled and "Чат-перевод RU↔EN: ВКЛ" or "Чат-перевод RU↔EN: ВЫКЛ"
-	btnChatTrans.BackgroundColor3 = chatTranslateEnabled and C.green or C.panel
-	saveConfig()
-	setStatus(chatTranslateEnabled and "Перевод в чате Roblox ВКЛ" or "Перевод в чате ВЫКЛ", chatTranslateEnabled and C.ok or C.muted)
-end)
-
---------------------------------------------------------------------
--- ВСТРОЕННЫЙ ПЕРЕВОДЧИК В СТАНДАРТНОМ ЧАТЕ ROBLOX (RU <-> EN)
---------------------------------------------------------------------
-local translationCache = {}
-local recentSelfSent = {}
-local prevChatCallback = TextChatService.OnIncomingMessage
-
-local httpRequest = (syn and syn.request)
-	or (http and http.request)
-	or http_request
-	or (fluxus and fluxus.request)
-	or request
-
-local function smartHttpGet(url)
-	if type(httpRequest) == "function" then
-		local ok, res = pcall(httpRequest, {
-			Url = url,
-			Method = "GET",
-			Headers = {
-				["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-				["Accept"] = "application/json, text/plain, */*",
-			},
-		})
-		if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
-			local code = tonumber(res.StatusCode) or 200
-			if code >= 200 and code < 300 then
-				return res.Body
-			end
-		end
-	end
-
-	local ok2, body = pcall(function()
-		return game:HttpGet(url)
-	end)
-	if ok2 and type(body) == "string" and body ~= "" then
-		return body
-	end
-
-	return nil
-end
-
-local function escapeRich(str)
-	str = tostring(str or "")
-	str = string.gsub(str, "&", "&amp;")
-	str = string.gsub(str, "<", "&lt;")
-	str = string.gsub(str, ">", "&gt;")
-	return str
-end
-
-local function hasCyrillic(str)
-	return string.find(tostring(str or ""), "[\208\209][\128-\191]") ~= nil
-end
-
-local function hasForeignLetters(str)
-	if string.match(str, "[A-Za-z]") then
-		return true
-	end
-	for b1 in string.gmatch(str, "([\194-\244])[\128-\191]") do
-		local byte1 = string.byte(b1)
-		if byte1 ~= 208 and byte1 ~= 209 then
-			return true
-		end
-	end
-	return false
-end
-
-local function tryGoogleTranslate(text, sourceLang, targetLang)
-	local encoded = HttpService:UrlEncode(text)
-	local url = string.format(
-		"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
-		sourceLang,
-		targetLang,
-		encoded
-	)
-
-	local raw = smartHttpGet(url)
-	if not raw then return nil end
-
-	local okJson, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okJson or type(data) ~= "table" or type(data[1]) ~= "table" then
-		return nil
-	end
-
-	local parts = {}
-	for _, seg in ipairs(data[1]) do
-		if type(seg) == "table" and seg[1] ~= nil then
-			table.insert(parts, tostring(seg[1]))
-		end
-	end
-
-	local translated = table.concat(parts, "")
-	if translated ~= "" then
-		return translated
-	end
-	return nil
-end
-
-local function tryMyMemoryTranslate(text, sourceLang, targetLang)
-	local src = (sourceLang == "auto") and "en" or sourceLang
-	local encoded = HttpService:UrlEncode(text)
-	local url = string.format(
-		"https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s",
-		encoded,
-		src,
-		targetLang
-	)
-
-	local raw = smartHttpGet(url)
-	if not raw then return nil end
-
-	local okJson, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
-		return nil
-	end
-
-	local translated = tostring(data.responseData.translatedText or "")
-	if translated ~= "" and not string.find(translated, "MYMEMORY WARNING", 1, true) then
-		return translated
-	end
-	return nil
-end
-
-local function translateText(text, sourceLang, targetLang)
-	local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
-	if translationCache[cacheKey] then
-		return translationCache[cacheKey]
-	end
-
-	local translated = tryGoogleTranslate(text, sourceLang, targetLang)
-		or tryMyMemoryTranslate(text, sourceLang, targetLang)
-
-	if translated and translated ~= "" then
-		translationCache[cacheKey] = translated
-		return translated
-	end
-
-	return nil
-end
-
-local function sendToRobloxChat(msg, channel)
-	local sent = false
-	pcall(function()
-		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-			local targetChan = (channel and channel:IsA("TextChannel")) and channel or nil
-			if not targetChan then
-				local channels = TextChatService:FindFirstChild("TextChannels")
-				targetChan = channels and (channels:FindFirstChild("RBXGeneral") or channels:GetChildren()[1])
-			end
-			if targetChan and targetChan:IsA("TextChannel") then
-				targetChan:SendAsync(msg)
-				sent = true
-			end
-		end
-	end)
-
-	if not sent then
-		pcall(function()
-			local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
-			local sayMsg = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
-			if sayMsg and sayMsg:IsA("RemoteEvent") then
-				sayMsg:FireServer(msg, "All")
-				sent = true
-			end
-		end)
-	end
-
-	return sent
-end
-
-pcall(function()
-	TextChatService.OnIncomingMessage = function(message)
-		local props = prevChatCallback and prevChatCallback(message) or Instance.new("TextChatMessageProperties")
-
-		if not scriptAlive or not chatTranslateEnabled then
-			return props
-		end
-
-		local rawText = message.Text or ""
-		if rawText == "" or string.sub(rawText, 1, 1) == "/" then
-			return props
-		end
-
-		local src = message.TextSource
-		local isSelf = src and (src.UserId == player.UserId)
-
-		if isSelf and hasCyrillic(rawText) then
-			local now = tick()
-			if not recentSelfSent[rawText] or (now - recentSelfSent[rawText]) > 2.0 then
-				recentSelfSent[rawText] = now
-				local chan = message.TextChannel
-				task.spawn(function()
-					local enText = translateText(rawText, "ru", "en")
-					if enText and enText ~= "" and string.lower(enText) ~= string.lower(rawText) then
-						recentSelfSent[enText] = tick()
-						sendToRobloxChat(enText, chan)
-					end
-				end)
-			end
-			return props
-		end
-
-		if not isSelf and hasForeignLetters(rawText) then
-			local ruText = translateText(rawText, "auto", "ru")
-			if ruText and ruText ~= "" and string.lower(ruText) ~= string.lower(rawText) then
-				local baseBody = (props.Text ~= "" and props.Text) or escapeRich(rawText)
-				props.Text = baseBody .. string.format('\n<font color="#86EFAC">↳ %s</font>', escapeRich(ruText))
-			end
-		end
-
-		return props
-	end
-end)
-
-pcall(function()
-	if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
-		trackConn(player.Chatted:Connect(function(msg)
-			if not scriptAlive or not chatTranslateEnabled or not msg or msg == "" or string.sub(msg, 1, 1) == "/" then
-				return
-			end
-			if hasCyrillic(msg) then
-				local now = tick()
-				if not recentSelfSent[msg] or (now - recentSelfSent[msg]) > 2.0 then
-					recentSelfSent[msg] = now
-					task.spawn(function()
-						local enText = translateText(msg, "ru", "en")
-						if enText and enText ~= "" then
-							recentSelfSent[enText] = tick()
-							sendToRobloxChat(enText, nil)
-						end
-					end)
-				end
-			end
-		end))
-	end
-end)
 
 --------------------------------------------------------------------
 -- СОБЫТИЙНОЕ КЭШИРОВАНИЕ И КЛАССИФИКАЦИЯ ОБЪЕКТОВ
@@ -1615,7 +1390,6 @@ local function startUndergroundRotation()
 	end)
 end
 
--- Авто-возврат в активный подземный режим после возрождения персонажа
 trackConn(player.CharacterAdded:Connect(function(newChar)
 	if not scriptAlive or not resumeState.mode then return end
 	local hrp = newChar:WaitForChild("HumanoidRootPart", 10)
@@ -1647,6 +1421,230 @@ trackConn(player.CharacterAdded:Connect(function(newChar)
 			holdAllSystems = true
 			btnHoldAll.Text = "Авто-саботаж: ВКЛ"
 			btnHoldAll.BackgroundColor3 = C.green
+		end
+	end
+end))
+
+--------------------------------------------------------------------
+-- ПРИВЯЗКА ВСЕХ КНОПОК (РАБОТАЕТ ДО ПЕРЕВОДЧИКА ЧАТА)
+--------------------------------------------------------------------
+local function setMenuVisible(visible)
+	mainFrame.Visible = visible
+	miniHud.Visible = not visible
+end
+
+bindTap(minBtn, function() setMenuVisible(false) end)
+bindTap(openBtn, function() setMenuVisible(true) end)
+
+bindTap(btnStop, function()
+	stopAll(false, false)
+	setAutoCoolantState(false)
+	setStatus("Остановлено", C.muted)
+end)
+
+bindTap(btnCoolUnder, function()
+	if underActive then
+		stopAll(false, false)
+		setStatus("Скрытый режим выключен", C.muted)
+		return
+	end
+	setAutoCoolantState(true)
+	local center = findCoolantCenter()
+	if center then
+		enterUnderground(center, true, "Охлаждение (под землёй)", "coolant")
+		btnCoolUnder.Text = "Под землёй: ВКЛ"
+		btnCoolUnder.BackgroundColor3 = C.green
+	else
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			enterUnderground(hrp.Position, true, "Под землёй (авто)", "coolant")
+			btnCoolUnder.Text = "Под землёй: ВКЛ"
+			btnCoolUnder.BackgroundColor3 = C.green
+		else
+			setStatus("Охлаждение не прогружено", C.warn)
+		end
+	end
+end)
+
+bindTap(btnDepth, function()
+	depthIndex = depthIndex + 1
+	if depthIndex > #DEPTH_MODES then
+		depthIndex = 1
+	end
+	btnDepth.Text = "Глубина: " .. tostring(getDepth()) .. "м"
+	saveConfig()
+	setStatus("Глубина погружения: " .. tostring(getDepth()) .. "м", C.text)
+end)
+
+bindTap(btnRotation, function()
+	if rotationActive then
+		stopAll(false, false)
+		setStatus("Ротация остановлена", C.muted)
+	else
+		startUndergroundRotation()
+	end
+end)
+
+bindTap(btnFloorHere, function()
+	if underActive then
+		stopAll(false, false)
+		setStatus("Возврат на пол", C.muted)
+		return
+	end
+	local targetPos = findControlRoomCenter()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local pos = targetPos or (hrp and hrp.Position)
+	if not pos then
+		setStatus("Позиция не найдена", C.warn)
+		return
+	end
+	enterUnderground(pos, true, targetPos and "Пульт (под пол)" or "Под пол здесь", targetPos and "control" or nil)
+	btnFloorHere.Text = "Под полом: ВКЛ"
+	btnFloorHere.BackgroundColor3 = C.green
+end)
+
+bindTap(btnAutoDive, function()
+	autoDiveOnEnemy = not autoDiveOnEnemy
+	btnAutoDive.Text = autoDiveOnEnemy and "Авто-нырок: ВКЛ" or "Авто-нырок: ВЫКЛ"
+	btnAutoDive.BackgroundColor3 = autoDiveOnEnemy and C.green or C.panel
+	saveConfig()
+	setStatus(autoDiveOnEnemy and "Авто-нырок при враге ВКЛ" or "Авто-нырок ВЫКЛ", autoDiveOnEnemy and C.ok or C.muted)
+end)
+
+bindTap(btnToComp, function()
+	if autoHackActive then
+		stopAll(false, false)
+		setStatus("Взлом остановлен", C.muted)
+		return
+	end
+	local compInst, compPos = findNearestComputer()
+	if not compPos or not compInst then
+		setStatus("Рейд-комп не прогружен", C.warn)
+		return
+	end
+	enterUnderground(compPos, true, "Взлом компа (под пол)", nil)
+	autoHackActive = true
+	local myId = taskId
+	btnToComp.Text = "Взлом компа: ВКЛ"
+	btnToComp.BackgroundColor3 = C.green
+
+	task.spawn(function()
+		task.wait(0.35)
+		while scriptAlive and taskId == myId and autoHackActive and compInst.Parent do
+			triggerInteractable(compInst, true)
+			task.wait(1.5)
+		end
+	end)
+end)
+
+bindTap(btnSaveCR, function()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		setStatus("Персонаж не найден", C.warn)
+		return
+	end
+	savedControlRoomPos = hrp.Position
+	btnSaveCR.Text = "Пульт [OK]"
+	saveConfig()
+	setStatus("Точка пульта сохранена", C.ok)
+end)
+
+bindTap(btnSaveEsc, function()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		setStatus("Персонаж не найден", C.warn)
+		return
+	end
+	savedEscapePos = hrp.Position
+	btnSaveEsc.Text = "Отход [OK]"
+	saveConfig()
+	setStatus("Точка отхода сохранена", C.ok)
+end)
+
+bindTap(btnGoEsc, function()
+	if not savedEscapePos then
+		setStatus("Сначала нажми 'Задать отход'", C.warn)
+		return
+	end
+	stopAll(true, false)
+	setAutoCoolantState(false)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hrp then
+		pcall(function()
+			player:RequestStreamAroundAsync(savedEscapePos, SETTINGS.STREAM_TIMEOUT)
+		end)
+		hrp.CFrame = CFrame.new(savedEscapePos + Vector3.new(0, 1.5, 0))
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		setStatus("Эвакуация на точку отхода", C.ok)
+	end
+end)
+
+bindTap(btnKillCool, function()
+	local n = disableCoolantNow()
+	setStatus(n > 0 and ("Вырублено: " .. tostring(n)) or "Активных насосов нет", n > 0 and C.ok or C.warn)
+end)
+
+bindTap(btnAutoCool, function()
+	setAutoCoolantState(not autoCoolant)
+	resumeState.autoCool = autoCoolant
+	setStatus(autoCoolant and "Авто-охлаждение ВКЛ" or "Авто-охлаждение ВЫКЛ", autoCoolant and C.ok or C.muted)
+end)
+
+bindTap(btnHoldAll, function()
+	holdAllSystems = not holdAllSystems
+	resumeState.holdAll = holdAllSystems
+	if holdAllSystems then
+		setAutoCoolantState(true)
+	end
+	btnHoldAll.Text = holdAllSystems and "Авто-саботаж: ВКЛ" or "Авто-саботаж: ВЫКЛ"
+	btnHoldAll.BackgroundColor3 = holdAllSystems and C.green or C.panel
+	setStatus(holdAllSystems and "Полный авто-саботаж ВКЛ" or "Авто-саботаж ВЫКЛ", holdAllSystems and C.ok or C.muted)
+end)
+
+bindTap(btnRodsUp, function()
+	triggerCategoryStepByStep("rods", "Стержни UP", 3)
+end)
+
+bindTap(btnFeedwater, function()
+	triggerCategoryStepByStep("feedwater", "Питат. вода", 1)
+end)
+
+bindTap(btnTurbines, function()
+	triggerCategoryStepByStep("turbines", "Турбины", 1)
+end)
+
+bindTap(btnAllChain, runFullControlRoomChain)
+
+bindTap(btnChatTrans, function()
+	chatTranslateEnabled = not chatTranslateEnabled
+	btnChatTrans.Text = chatTranslateEnabled and "Чат-перевод RU↔EN: ВКЛ" or "Чат-перевод RU↔EN: ВЫКЛ"
+	btnChatTrans.BackgroundColor3 = chatTranslateEnabled and C.green or C.panel
+	saveConfig()
+	setStatus(chatTranslateEnabled and "Перевод в чате Roblox ВКЛ" or "Перевод в чате ВЫКЛ", chatTranslateEnabled and C.ok or C.muted)
+end)
+
+trackConn(UserInputService.InputBegan:Connect(function(input, processed)
+	if processed or not scriptAlive then return end
+	if input.KeyCode == SETTINGS.TOGGLE_KEY then
+		setMenuVisible(not mainFrame.Visible)
+	elseif input.KeyCode == SETTINGS.PANIC_KEY then
+		if underActive then
+			stopAll(false, false)
+			setStatus("Выход из-под пола [F]", C.muted)
+		else
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				enterUnderground(hrp.Position, true, "Быстрый нырок [F]", nil)
+				btnFloorHere.Text = "Под полом: ВКЛ"
+				btnFloorHere.BackgroundColor3 = C.green
+			end
 		end
 	end
 end))
@@ -1710,222 +1708,225 @@ task.spawn(function()
 end)
 
 --------------------------------------------------------------------
--- ПРИВЯЗКА КНОПОК И ГОРЯЧИХ КЛАВИШ
+-- ИЗОЛИРОВАННЫЙ ВСТРОЕННЫЙ ПЕРЕВОДЧИК В ЧАТЕ ROBLOX (RU <-> EN)
 --------------------------------------------------------------------
-local function toggleFloorHere()
-	if underActive then
-		stopAll(false, false)
-		setStatus("Возврат на пол", C.muted)
-		return
-	end
-	local targetPos = findControlRoomCenter()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local pos = targetPos or (hrp and hrp.Position)
-	if not pos then
-		setStatus("Позиция не найдена", C.warn)
-		return
-	end
-	enterUnderground(pos, true, targetPos and "Пульт (под пол)" or "Под пол здесь", targetPos and "control" or nil)
-	btnFloorHere.Text = "Под полом: ВКЛ"
-	btnFloorHere.BackgroundColor3 = C.green
-end
-
-btnCoolUnder.MouseButton1Click:Connect(function()
-	if underActive then
-		stopAll(false, false)
-		setStatus("Скрытый режим выключен", C.muted)
-		return
-	end
-	setAutoCoolantState(true)
-	local center = findCoolantCenter()
-	if center then
-		enterUnderground(center, true, "Охлаждение (под землёй)", "coolant")
-		btnCoolUnder.Text = "Под землёй: ВКЛ"
-		btnCoolUnder.BackgroundColor3 = C.green
-	else
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			enterUnderground(hrp.Position, true, "Под землёй (авто)", "coolant")
-			btnCoolUnder.Text = "Под землёй: ВКЛ"
-			btnCoolUnder.BackgroundColor3 = C.green
-		else
-			setStatus("Охлаждение не прогружено", C.warn)
-		end
-	end
+local prevChatCallback = nil
+pcall(function()
+	prevChatCallback = TextChatService.OnIncomingMessage
 end)
 
-btnDepth.MouseButton1Click:Connect(function()
-	depthIndex = depthIndex + 1
-	if depthIndex > #DEPTH_MODES then
-		depthIndex = 1
-	end
-	btnDepth.Text = "Глубина: " .. tostring(getDepth()) .. "м"
-	saveConfig()
-end)
+pcall(function()
+	local translationCache = {}
+	local recentSelfSent = {}
 
-btnRotation.MouseButton1Click:Connect(function()
-	if rotationActive then
-		stopAll(false, false)
-		setStatus("Ротация остановлена", C.muted)
-	else
-		startUndergroundRotation()
-	end
-end)
+	local httpRequest = (syn and syn.request)
+		or (http and http.request)
+		or http_request
+		or (fluxus and fluxus.request)
+		or request
 
-btnFloorHere.MouseButton1Click:Connect(toggleFloorHere)
-
-btnAutoDive.MouseButton1Click:Connect(function()
-	autoDiveOnEnemy = not autoDiveOnEnemy
-	btnAutoDive.Text = autoDiveOnEnemy and "Авто-нырок: ВКЛ" or "Авто-нырок: ВЫКЛ"
-	btnAutoDive.BackgroundColor3 = autoDiveOnEnemy and C.green or C.panel
-	saveConfig()
-	setStatus(autoDiveOnEnemy and "Авто-нырок при враге ВКЛ" or "Авто-нырок ВЫКЛ", autoDiveOnEnemy and C.ok or C.muted)
-end)
-
--- Взлом компьютера с удержанием без сбивания шкалы
-btnToComp.MouseButton1Click:Connect(function()
-	if autoHackActive then
-		stopAll(false, false)
-		setStatus("Взлом остановлен", C.muted)
-		return
-	end
-	local compInst, compPos = findNearestComputer()
-	if not compPos or not compInst then
-		setStatus("Рейд-комп не прогружен", C.warn)
-		return
-	end
-	enterUnderground(compPos, true, "Взлом компа (под пол)", nil)
-	autoHackActive = true
-	local myId = taskId
-	btnToComp.Text = "Взлом компа: ВКЛ"
-	btnToComp.BackgroundColor3 = C.green
-
-	task.spawn(function()
-		task.wait(0.35)
-		while scriptAlive and taskId == myId and autoHackActive and compInst.Parent do
-			triggerInteractable(compInst, true)
-			task.wait(1.5)
-		end
-	end)
-end)
-
-btnSaveCR.MouseButton1Click:Connect(function()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		setStatus("Персонаж не найден", C.warn)
-		return
-	end
-	savedControlRoomPos = hrp.Position
-	btnSaveCR.Text = "Пульт [OK]"
-	saveConfig()
-	setStatus("Точка пульта сохранена в файл", C.ok)
-end)
-
-btnSaveEsc.MouseButton1Click:Connect(function()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then
-		setStatus("Персонаж не найден", C.warn)
-		return
-	end
-	savedEscapePos = hrp.Position
-	btnSaveEsc.Text = "Отход [OK]"
-	saveConfig()
-	setStatus("Точка отхода сохранена в файл", C.ok)
-end)
-
-btnGoEsc.MouseButton1Click:Connect(function()
-	if not savedEscapePos then
-		setStatus("Сначала нажми 'Задать отход'", C.warn)
-		return
-	end
-	stopAll(true, false)
-	setAutoCoolantState(false)
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if hrp then
-		pcall(function()
-			player:RequestStreamAroundAsync(savedEscapePos, SETTINGS.STREAM_TIMEOUT)
-		end)
-		hrp.CFrame = CFrame.new(savedEscapePos + Vector3.new(0, 1.5, 0))
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.AssemblyAngularVelocity = Vector3.zero
-		setStatus("Эвакуация на точку отхода", C.ok)
-	end
-end)
-
-btnKillCool.MouseButton1Click:Connect(function()
-	local n = disableCoolantNow()
-	setStatus(n > 0 and ("Вырублено: " .. tostring(n)) or "Активных насосов нет", n > 0 and C.ok or C.warn)
-end)
-
-btnAutoCool.MouseButton1Click:Connect(function()
-	setAutoCoolantState(not autoCoolant)
-	resumeState.autoCool = autoCoolant
-	setStatus(autoCoolant and "Авто-охлаждение ВКЛ" or "Авто-охлаждение ВЫКЛ", autoCoolant and C.ok or C.muted)
-end)
-
-btnHoldAll.MouseButton1Click:Connect(function()
-	holdAllSystems = not holdAllSystems
-	resumeState.holdAll = holdAllSystems
-	if holdAllSystems then
-		setAutoCoolantState(true)
-	end
-	btnHoldAll.Text = holdAllSystems and "Авто-саботаж: ВКЛ" or "Авто-саботаж: ВЫКЛ"
-	btnHoldAll.BackgroundColor3 = holdAllSystems and C.green or C.panel
-	setStatus(holdAllSystems and "Полный авто-саботаж ВКЛ" or "Авто-саботаж ВЫКЛ", holdAllSystems and C.ok or C.muted)
-end)
-
-btnRodsUp.MouseButton1Click:Connect(function()
-	triggerCategoryStepByStep("rods", "Стержни UP", 3)
-end)
-
-btnFeedwater.MouseButton1Click:Connect(function()
-	triggerCategoryStepByStep("feedwater", "Питат. вода", 1)
-end)
-
-btnTurbines.MouseButton1Click:Connect(function()
-	triggerCategoryStepByStep("turbines", "Турбины", 1)
-end)
-
-btnAllChain.MouseButton1Click:Connect(runFullControlRoomChain)
-
-btnStop.MouseButton1Click:Connect(function()
-	stopAll(false, false)
-	setAutoCoolantState(false)
-	setStatus("Остановлено", C.muted)
-end)
-
-local function setMenuVisible(visible)
-	mainFrame.Visible = visible
-	miniHud.Visible = not visible
-end
-
-minBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
-openBtn.MouseButton1Click:Connect(function() setMenuVisible(true) end)
-
-trackConn(UserInputService.InputBegan:Connect(function(input, processed)
-	if processed or not scriptAlive then return end
-	if input.KeyCode == SETTINGS.TOGGLE_KEY then
-		setMenuVisible(not mainFrame.Visible)
-	elseif input.KeyCode == SETTINGS.PANIC_KEY then
-		if underActive then
-			stopAll(false, false)
-			setStatus("Выход из-под пола [F]", C.muted)
-		else
-			local char = player.Character
-			local hrp = char and char:FindFirstChild("HumanoidRootPart")
-			if hrp then
-				enterUnderground(hrp.Position, true, "Быстрый нырок [F]", nil)
-				btnFloorHere.Text = "Под полом: ВКЛ"
-				btnFloorHere.BackgroundColor3 = C.green
+	local function smartHttpGet(url)
+		if type(httpRequest) == "function" then
+			local ok, res = pcall(httpRequest, {
+				Url = url,
+				Method = "GET",
+				Headers = {
+					["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+					["Accept"] = "application/json, text/plain, */*",
+				},
+			})
+			if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
+				local code = tonumber(res.StatusCode) or 200
+				if code >= 200 and code < 300 then
+					return res.Body
+				end
 			end
 		end
+
+		local ok2, body = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if ok2 and type(body) == "string" and body ~= "" then
+			return body
+		end
+
+		return nil
 	end
-end))
+
+	local function escapeRich(str)
+		str = tostring(str or "")
+		str = string.gsub(str, "&", "&amp;")
+		str = string.gsub(str, "<", "&lt;")
+		str = string.gsub(str, ">", "&gt;")
+		return str
+	end
+
+	local function hasCyrillic(str)
+		return string.find(tostring(str or ""), "[\208\209][\128-\191]") ~= nil
+	end
+
+	local function hasForeignLetters(str)
+		if string.match(str, "[A-Za-z]") then
+			return true
+		end
+		for b1 in string.gmatch(str, "([\194-\244])[\128-\191]") do
+			local byte1 = string.byte(b1)
+			if byte1 ~= 208 and byte1 ~= 209 then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function tryGoogleTranslate(text, sourceLang, targetLang)
+		local encoded = HttpService:UrlEncode(text)
+		local url = string.format(
+			"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
+			sourceLang,
+			targetLang,
+			encoded
+		)
+
+		local raw = smartHttpGet(url)
+		if not raw then return nil end
+
+		local okJson, data = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if not okJson or type(data) ~= "table" or type(data[1]) ~= "table" then
+			return nil
+		end
+
+		local parts = {}
+		for _, seg in ipairs(data[1]) do
+			if type(seg) == "table" and seg[1] ~= nil then
+				table.insert(parts, tostring(seg[1]))
+			end
+		end
+
+		local translated = table.concat(parts, "")
+		if translated ~= "" then
+			return translated
+		end
+		return nil
+	end
+
+	local function tryMyMemoryTranslate(text, sourceLang, targetLang)
+		local src = (sourceLang == "auto") and "en" or sourceLang
+		local encoded = HttpService:UrlEncode(text)
+		local url = string.format(
+			"https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s",
+			encoded,
+			src,
+			targetLang
+		)
+
+		local raw = smartHttpGet(url)
+		if not raw then return nil end
+
+		local okJson, data = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
+			return nil
+		end
+
+		local translated = tostring(data.responseData.translatedText or "")
+		if translated ~= "" and not string.find(translated, "MYMEMORY WARNING", 1, true) then
+			return translated
+		end
+		return nil
+	end
+
+	local function translateText(text, sourceLang, targetLang)
+		local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
+		if translationCache[cacheKey] then
+			return translationCache[cacheKey]
+		end
+
+		local translated = tryGoogleTranslate(text, sourceLang, targetLang)
+			or tryMyMemoryTranslate(text, sourceLang, targetLang)
+
+		if translated and translated ~= "" then
+			translationCache[cacheKey] = translated
+			return translated
+		end
+
+		return nil
+	end
+
+	local function sendToRobloxChat(msg, channel)
+		local sent = false
+		pcall(function()
+			if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+				local targetChan = (channel and channel:IsA("TextChannel")) and channel or nil
+				if not targetChan then
+					local channels = TextChatService:FindFirstChild("TextChannels")
+					targetChan = channels and (channels:FindFirstChild("RBXGeneral") or channels:GetChildren()[1])
+				end
+				if targetChan and targetChan:IsA("TextChannel") then
+					targetChan:SendAsync(msg)
+					sent = true
+				end
+			end
+		end)
+
+		if not sent then
+			pcall(function()
+				local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+				local sayMsg = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
+				if sayMsg and sayMsg:IsA("RemoteEvent") then
+					sayMsg:FireServer(msg, "All")
+					sent = true
+				end
+			end)
+		end
+
+		return sent
+	end
+
+	TextChatService.OnIncomingMessage = function(message)
+		local props = prevChatCallback and prevChatCallback(message) or Instance.new("TextChatMessageProperties")
+
+		if not scriptAlive or not chatTranslateEnabled then
+			return props
+		end
+
+		local rawText = message.Text or ""
+		if rawText == "" or string.sub(rawText, 1, 1) == "/" then
+			return props
+		end
+
+		local src = message.TextSource
+		local isSelf = src and (src.UserId == player.UserId)
+
+		if isSelf and hasCyrillic(rawText) then
+			local now = tick()
+			if not recentSelfSent[rawText] or (now - recentSelfSent[rawText]) > 2.0 then
+				recentSelfSent[rawText] = now
+				local chan = message.TextChannel
+				task.spawn(function()
+					local enText = translateText(rawText, "ru", "en")
+					if enText and enText ~= "" and string.lower(enText) ~= string.lower(rawText) then
+						recentSelfSent[enText] = tick()
+						sendToRobloxChat(enText, chan)
+					end
+				end)
+			end
+			return props
+		end
+
+		if not isSelf and hasForeignLetters(rawText) then
+			local ruText = translateText(rawText, "auto", "ru")
+			if ruText and ruText ~= "" and string.lower(ruText) ~= string.lower(rawText) then
+				local baseBody = (props.Text ~= "" and props.Text) or escapeRich(rawText)
+				props.Text = baseBody .. string.format('\n<font color="#86EFAC">↳ %s</font>', escapeRich(ruText))
+			end
+		end
+
+		return props
+	end
+end)
 
 env.ReactorSabotageCleanup = function()
 	scriptAlive = false
@@ -1943,4 +1944,4 @@ env.ReactorSabotageCleanup = function()
 end
 
 refreshObjectCache(true)
-print("[Reactor Sabotage v6] Загружен успешно")
+print("[Reactor Sabotage v6.1] Загружен успешно")
