@@ -1,4 +1,4 @@
--- Naramato Hub (Отделы: Трубы / Точки / Саботаж + Под пол / Чат)
+-- Naramato Hub (Авто-уничтожение 10 труб без ручного прицеливания)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -8,6 +8,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 local Workspace = game:GetService("Workspace")
 
 local player = Players.LocalPlayer
@@ -24,19 +25,27 @@ local SETTINGS = {
 	HOLD_STEP = 0.08,
 	PIPE_OFFSET_Y = 0.5,
 	PIPE_LOOP_STEP = 0.04,
-	STABILIZE_TIME = 0.8,
+	STABILIZE_TIME = 0.35,
 	MAX_DIST = 4.5,
 	JIGGLE = 0.25,
-	HIT_DELAY = 0.35,
+	HIT_DELAY = 0.22,
 	MIN_DAMAGE = 0.1,
-	NEXT_PIPE_DELAY = 0.4,
+	NEXT_PIPE_DELAY = 0.25,
 	STREAM_TIMEOUT = 3,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
 	MAX_CHAT_MESSAGES = 120,
-	PUMP_RANGE = 16,
-	CONSOLE_SCAN_RANGE = 20,
 	UNDER_FLOOR_OFFSET = 4.5,
 }
+
+local RANGE_MODES = {20, 60, 150, 500}
+local rangeModeIndex = 1
+
+local LOOP_DELAY_MODES = {45, 60, 90, 15}
+local loopDelayIndex = 1
+
+local function getActiveRange()
+	return RANGE_MODES[rangeModeIndex]
+end
 
 local PIPES = {
 	{id = 1,  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
@@ -73,7 +82,9 @@ local extraHeightIndex = 1
 local noclipConn = nil
 local savedCollide = {}
 local underFloorActive = false
+local pipeLoopActive = false
 local btnUnderFloor = nil
+local btnPipeLoop = nil
 
 local C = {
 	bg = Color3.fromRGB(20, 22, 28),
@@ -101,6 +112,13 @@ local function setUnderFloorUI(active)
 	if btnUnderFloor and btnUnderFloor.Parent then
 		btnUnderFloor.Text = active and "Под полом: ВКЛ" or "Под пол (-4.5)"
 		btnUnderFloor.BackgroundColor3 = active and C.green or C.teal
+	end
+end
+
+local function setPipeLoopUI(active)
+	if btnPipeLoop and btnPipeLoop.Parent then
+		btnPipeLoop.Text = active and "Авто-цикл: ВКЛ" or "Авто-цикл: ВЫКЛ"
+		btnPipeLoop.BackgroundColor3 = active and C.green or C.teal
 	end
 end
 
@@ -137,7 +155,9 @@ end
 local function stopAll(skipFloorLift)
 	local wasUnderFloor = underFloorActive
 	underFloorActive = false
+	pipeLoopActive = false
 	setUnderFloorUI(false)
+	setPipeLoopUI(false)
 	taskId = taskId + 1
 	setNoClip(false)
 
@@ -192,6 +212,34 @@ local function equipAnyTool()
 		return tool
 	end
 	return nil
+end
+
+local function autoAimAndFire(hrp, aimPos)
+	local cam = Workspace.CurrentCamera
+	if cam and hrp then
+		local camOrigin = hrp.Position + Vector3.new(0, 2.2, 0)
+		pcall(function()
+			cam.CFrame = CFrame.lookAt(camOrigin, aimPos)
+		end)
+	end
+
+	local tool = equipAnyTool()
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+
+	if VirtualInputManager and cam then
+		local vp = cam.ViewportSize
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, true, game, 1)
+			task.wait(0.02)
+			VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, false, game, 1)
+		end)
+	elseif type(mouse1click) == "function" then
+		pcall(mouse1click)
+	end
 end
 
 --------------------------------------------------------------------
@@ -462,7 +510,6 @@ for i, def in ipairs(TAB_DEFS) do
 	tabButtons[def.key] = btn
 end
 
--- Индикатор насосов прямо на вкладке «Саботаж»
 local pumpTabDot = Instance.new("Frame")
 pumpTabDot.Size = UDim2.new(0, 7, 0, 7)
 pumpTabDot.Position = UDim2.new(0, 5, 0.5, -3)
@@ -471,34 +518,38 @@ pumpTabDot.BorderSizePixel = 0
 pumpTabDot.Parent = tabButtons["sabotage"]
 addCorner(pumpTabDot, 7)
 
--- Контейнеры отделов
 local pagePipes    = createTabPage("pipes", 4)
 local pagePoints   = createTabPage("points", 5)
 local pageSabotage = createTabPage("sabotage", 6)
 local pageChat     = createTabPage("chat", 7)
 
 --------------------------------------------------------------------
--- ОТДЕЛ 1: ТРУБЫ
+-- ОТДЕЛ 1: ТРУБЫ (АВТО-УДАР БЕЗ ПРИЦЕЛИВАНИЯ + АВТО-ЦИКЛ)
 --------------------------------------------------------------------
-local btnAllPipes = makeButton(pagePipes, "Все трубы (1–10)", UDim2.new(1, 0, 0, 30), nil, C.green, 1)
+local btnAllPipes = makeButton(pagePipes, "Авто-удар 10 труб", UDim2.new(1, 0, 0, 30), nil, C.green, 1)
 
-makeSectionTitle(pagePipes, "Выборочный снос:", 2)
+local rowLoop = makeRow(pagePipes, 28, 2)
+btnPipeLoop = makeButton(rowLoop, "Авто-цикл: ВЫКЛ", UDim2.new(0.62, -3, 1, 0), nil, C.teal)
+local btnLoopPause = makeButton(rowLoop, "Пауза: 45с", UDim2.new(0.38, -3, 1, 0), UDim2.new(0.62, 3, 0, 0), C.panel)
+addStroke(btnLoopPause, C.stroke)
+
+makeSectionTitle(pagePipes, "Авто-удар по одной трубе:", 3)
 
 for rowIdx = 1, 5 do
-	local row = makeRow(pagePipes, 26, 2 + rowIdx)
+	local row = makeRow(pagePipes, 26, 3 + rowIdx)
 	local leftPipe = PIPES[rowIdx]
 	local rightPipe = PIPES[rowIdx + 5]
 
 	local bLeft = makeButton(row, "Труба " .. leftPipe.id, UDim2.new(0.5, -3, 1, 0), nil, C.panel)
 	addStroke(bLeft, C.stroke)
 	bLeft.MouseButton1Click:Connect(function()
-		startPipeList({leftPipe})
+		startPipeList({leftPipe}, false)
 	end)
 
 	local bRight = makeButton(row, "Труба " .. rightPipe.id, UDim2.new(0.5, -3, 1, 0), UDim2.new(0.5, 3, 0, 0), C.panel)
 	addStroke(bRight, C.stroke)
 	bRight.MouseButton1Click:Connect(function()
-		startPipeList({rightPipe})
+		startPipeList({rightPipe}, false)
 	end)
 end
 
@@ -541,7 +592,7 @@ local btnHeight = makeButton(pagePoints, "Доп. высота ТП: +0", UDim2.
 addStroke(btnHeight, C.stroke)
 
 --------------------------------------------------------------------
--- ОТДЕЛ 3: САБОТАЖ (НАСОСЫ + ПОД ПОЛ + СКАНЕР ПУЛЬТА)
+-- ОТДЕЛ 3: САБОТАЖ (НАСОСЫ + ПОД ПОЛ + ДИСТАНЦИЯ + СКАНЕР ПУЛЬТА)
 --------------------------------------------------------------------
 makeSectionTitle(pageSabotage, "Насосы и скрытая позиция:", 1)
 
@@ -572,15 +623,18 @@ local pumpRow2 = makeRow(pageSabotage, 28, 3)
 local btnTpPumps = makeButton(pumpRow2, "ТП к насосам", UDim2.new(0.48, -3, 1, 0), nil, C.purple)
 btnUnderFloor = makeButton(pumpRow2, "Под пол (-4.5)", UDim2.new(0.52, -3, 1, 0), UDim2.new(0.48, 3, 0, 0), C.teal)
 
-makeSectionTitle(pageSabotage, "Сканер пульта (рядом):", 4)
+local btnSabotageRange = makeButton(pageSabotage, "Дист. нажатия: 20м", UDim2.new(1, 0, 0, 26), nil, C.panel, 4)
+addStroke(btnSabotageRange, C.stroke)
 
-local consoleTopRow = makeRow(pageSabotage, 26, 5)
-local btnScanConsole = makeButton(consoleTopRow, "Скан рядом", UDim2.new(0.62, -3, 1, 0), nil, C.blue)
+makeSectionTitle(pageSabotage, "Сканер пульта:", 5)
+
+local consoleTopRow = makeRow(pageSabotage, 26, 6)
+local btnScanConsole = makeButton(consoleTopRow, "Скан в радиусе", UDim2.new(0.62, -3, 1, 0), nil, C.blue)
 local btnStopConsoleAuto = makeButton(consoleTopRow, "Стоп авто", UDim2.new(0.38, -3, 1, 0), UDim2.new(0.62, 3, 0, 0), C.red)
 
 local consoleScroll = Instance.new("ScrollingFrame")
-consoleScroll.LayoutOrder = 6
-consoleScroll.Size = UDim2.new(1, 0, 0, 118)
+consoleScroll.LayoutOrder = 7
+consoleScroll.Size = UDim2.new(1, 0, 0, 114)
 consoleScroll.BackgroundColor3 = C.bg
 consoleScroll.BorderSizePixel = 0
 consoleScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -656,7 +710,7 @@ for k, btn in pairs(tabButtons) do
 end
 
 --------------------------------------------------------------------
--- ОБЩИЕ ФУНКЦИИ ВЗАИМОДЕЙСТВИЯ (ProximityPrompt / ClickDetector)
+-- ОБЩИЕ ФУНКЦИИ ВЗАИМОДЕЙСТВИЯ
 --------------------------------------------------------------------
 local function getInteractableWorldPos(inst)
 	local p = inst and inst.Parent
@@ -674,11 +728,16 @@ end
 local function triggerPromptInstant(prompt)
 	if not prompt or not prompt.Parent then return false end
 
+	local range = getActiveRange()
 	local origLos = prompt.RequiresLineOfSight
 	local origHold = prompt.HoldDuration
+	local origDist = prompt.MaxActivationDistance
 
 	pcall(function()
 		prompt.RequiresLineOfSight = false
+		if origDist < range then
+			prompt.MaxActivationDistance = range
+		end
 	end)
 
 	if type(fireproximityprompt) == "function" then
@@ -706,6 +765,12 @@ end
 
 local function triggerClickDetector(cd)
 	if not cd or not cd.Parent then return false end
+	local range = getActiveRange()
+	pcall(function()
+		if cd.MaxActivationDistance < range then
+			cd.MaxActivationDistance = range
+		end
+	end)
 	if type(fireclickdetector) == "function" then
 		return pcall(fireclickdetector, cd)
 	end
@@ -878,6 +943,7 @@ local function refreshPumpIndicator()
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local myPos = hrp and hrp.Position
+	local limit = getActiveRange()
 
 	local onTotal = 0
 	local onInRange = 0
@@ -889,8 +955,7 @@ local function refreshPumpIndicator()
 			if state == "ON" then
 				onTotal = onTotal + 1
 				local pos = getInteractableWorldPos(obj)
-				local allowedDist = math.max(SETTINGS.PUMP_RANGE, (obj.MaxActivationDistance or 10) + 4)
-				if not myPos or not pos or (pos - myPos).Magnitude <= allowedDist then
+				if not myPos or not pos or (pos - myPos).Magnitude <= limit then
 					onInRange = onInRange + 1
 				end
 			elseif state == "OFF" then
@@ -918,11 +983,11 @@ local function refreshPumpIndicator()
 	end
 end
 
-local function disableNearbyPumps(maxRange)
+local function disableNearbyPumps()
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local myPos = hrp and hrp.Position
-	local limit = maxRange or SETTINGS.PUMP_RANGE
+	local limit = getActiveRange()
 	local triggeredCount = 0
 	local now = tick()
 
@@ -930,9 +995,8 @@ local function disableNearbyPumps(maxRange)
 		if obj:IsA("ProximityPrompt") and isCoolingPumpPrompt(obj) then
 			local pos = getInteractableWorldPos(obj)
 			local dist = (myPos and pos) and (pos - myPos).Magnitude or 0
-			local allowedDist = math.max(limit, (obj.MaxActivationDistance or 10) + 4)
 
-			if not myPos or dist <= allowedDist then
+			if not myPos or dist <= limit then
 				local state = getPumpState(obj)
 				local lastHit = promptCooldowns[obj] or 0
 
@@ -973,7 +1037,7 @@ task.spawn(function()
 		pcall(refreshPumpIndicator)
 
 		if autoPumpSabotage then
-			local count = disableNearbyPumps(SETTINGS.PUMP_RANGE)
+			local count = disableNearbyPumps()
 			if count > 0 then
 				setStatus("Сброшено насосов: " .. tostring(count), C.ok)
 			end
@@ -1072,6 +1136,7 @@ function scanNearbyControls()
 	end
 
 	local myPos = hrp.Position
+	local limit = getActiveRange()
 	local found = {}
 
 	for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -1079,7 +1144,7 @@ function scanNearbyControls()
 			local pos = getInteractableWorldPos(obj)
 			if pos then
 				local dist = (pos - myPos).Magnitude
-				if dist <= SETTINGS.CONSOLE_SCAN_RANGE then
+				if dist <= limit then
 					table.insert(found, {
 						inst = obj,
 						dist = dist,
@@ -1098,7 +1163,7 @@ function scanNearbyControls()
 		local emptyLbl = Instance.new("TextLabel")
 		emptyLbl.Size = UDim2.new(1, -6, 0, 26)
 		emptyLbl.BackgroundTransparency = 1
-		emptyLbl.Text = "Кнопок ближе " .. SETTINGS.CONSOLE_SCAN_RANGE .. "м не найдено"
+		emptyLbl.Text = "Кнопок ближе " .. limit .. "м не найдено"
 		emptyLbl.TextColor3 = C.muted
 		emptyLbl.Font = Enum.Font.Gotham
 		emptyLbl.TextSize = 11
@@ -1154,6 +1219,7 @@ end
 task.spawn(function()
 	while screenGui and screenGui.Parent do
 		local anyActive = false
+		local limit = getActiveRange()
 		for inst in pairs(autoConsoleTargets) do
 			if not inst or not inst.Parent then
 				autoConsoleTargets[inst] = nil
@@ -1162,11 +1228,8 @@ task.spawn(function()
 				local char = player.Character
 				local hrp = char and char:FindFirstChild("HumanoidRootPart")
 				local pos = getInteractableWorldPos(inst)
-				local maxAllowed = inst:IsA("ProximityPrompt")
-					and math.max(SETTINGS.CONSOLE_SCAN_RANGE, (inst.MaxActivationDistance or 10) + 5)
-					or math.max(SETTINGS.CONSOLE_SCAN_RANGE, (inst.MaxActivationDistance or 32) + 5)
 
-				if not hrp or not pos or (pos - hrp.Position).Magnitude <= maxAllowed then
+				if not hrp or not pos or (pos - hrp.Position).Magnitude <= limit then
 					task.spawn(triggerControlOnce, inst)
 				end
 			end
@@ -1685,7 +1748,7 @@ chatClearBtn.MouseButton1Click:Connect(clearChatHistory)
 btnChatTabClear.MouseButton1Click:Connect(clearChatHistory)
 
 --------------------------------------------------------------------
--- ЛОГИКА ТЕЛЕПОРТА И ТРУБ
+-- ЛОГИКА ТЕЛЕПОРТА И АВТО-УНИЧТОЖЕНИЯ ТРУБ
 --------------------------------------------------------------------
 function startQuickTP(targetPos, label)
 	stopAll(true)
@@ -1728,19 +1791,20 @@ function startQuickTP(targetPos, label)
 	end)
 end
 
-local function processPipe(pipe, myId)
+local function processPipe(pipe, myId, cycleNum)
 	pcall(function()
 		player:RequestStreamAroundAsync(pipe.pos, SETTINGS.STREAM_TIMEOUT)
 	end)
 
 	local basePos = pipe.pos + Vector3.new(0, SETTINGS.PIPE_OFFSET_Y, 0)
+	local prefix = cycleNum and string.format("[К%d] ", cycleNum) or ""
 
 	while taskId == myId do
 		local _, hrp, hum = getCharacter()
 		if not hrp or not hum then
 			task.wait(0.2)
 		elseif hum.Health <= 0 then
-			setStatus("Труба " .. pipe.id .. ": ждём респавн", C.warn)
+			setStatus(prefix .. "Труба " .. pipe.id .. ": респавн", C.warn)
 			waitAlive(myId)
 		else
 			local damaged = false
@@ -1768,15 +1832,15 @@ local function processPipe(pipe, myId)
 					armed = false
 					stableAt = tick()
 					lastHp = hum.Health
-					setStatus("Труба " .. pipe.id .. ": возврат...", C.warn)
+					setStatus(prefix .. "Труба " .. pipe.id .. ": возврат...", C.warn)
 				elseif not armed then
 					local passed = tick() - stableAt
 					if passed >= SETTINGS.STABILIZE_TIME then
 						armed = true
 						lastHp = hum.Health
-						setStatus("Труба " .. pipe.id .. ": ждём урон", C.ok)
+						setStatus(prefix .. "Труба " .. pipe.id .. ": авто-удар", C.ok)
 					else
-						setStatus(string.format("Труба %d: %.1fс", pipe.id, SETTINGS.STABILIZE_TIME - passed), C.blue)
+						setStatus(string.format("%sТруба %d: %.1fс", prefix, pipe.id, SETTINGS.STABILIZE_TIME - passed), C.blue)
 					end
 				end
 
@@ -1788,8 +1852,7 @@ local function processPipe(pipe, myId)
 
 				if (tick() - lastHit) >= SETTINGS.HIT_DELAY then
 					lastHit = tick()
-					local tool = equipAnyTool()
-					if tool then tool:Activate() end
+					autoAimAndFire(hrp, pipe.pos)
 				end
 
 				task.wait(SETTINGS.PIPE_LOOP_STEP)
@@ -1799,7 +1862,7 @@ local function processPipe(pipe, myId)
 			setNoClip(false)
 
 			if damaged then
-				setStatus("Труба " .. pipe.id .. " готова", C.ok)
+				setStatus(prefix .. "Труба " .. pipe.id .. " сломана", C.ok)
 				task.wait(SETTINGS.NEXT_PIPE_DELAY)
 				return true
 			end
@@ -1809,24 +1872,49 @@ local function processPipe(pipe, myId)
 	return false
 end
 
-function startPipeList(list)
+function startPipeList(list, repeatLoop)
 	stopAll(true)
 	local myId = taskId
 
+	if repeatLoop then
+		pipeLoopActive = true
+		setPipeLoopUI(true)
+	end
+
 	task.spawn(function()
+		local cycle = 0
 		local ok, err = pcall(function()
-			for _, pipe in ipairs(list) do
-				if taskId ~= myId then break end
-				processPipe(pipe, myId)
+			while taskId == myId do
+				cycle = cycle + 1
+				for _, pipe in ipairs(list) do
+					if taskId ~= myId then break end
+					processPipe(pipe, myId, repeatLoop and cycle or nil)
+				end
+
+				if not repeatLoop or taskId ~= myId then
+					break
+				end
+
+				local waitSec = LOOP_DELAY_MODES[loopDelayIndex]
+				local waitStart = tick()
+				while taskId == myId and (tick() - waitStart) < waitSec do
+					local left = math.ceil(waitSec - (tick() - waitStart))
+					setStatus(string.format("Круг %d готов • след. через %dс", cycle, left), C.warn)
+					task.wait(0.25)
+				end
 			end
 		end)
 
 		setNoClip(false)
-		if not ok then
-			warn("[Naramato Error]:", err)
-			setStatus("Ошибка (см. F9)", C.red)
-		elseif taskId == myId then
-			setStatus("Все выбранные трубы пройдены", C.ok)
+		if taskId == myId then
+			pipeLoopActive = false
+			setPipeLoopUI(false)
+			if not ok then
+				warn("[Naramato Error]:", err)
+				setStatus("Ошибка (см. F9)", C.red)
+			else
+				setStatus("Все 10 труб пройдены", C.ok)
+			end
 		end
 	end)
 end
@@ -1835,7 +1923,24 @@ end
 -- ПРИВЯЗКА ДЕЙСТВИЙ КНОПОК
 --------------------------------------------------------------------
 btnAllPipes.MouseButton1Click:Connect(function()
-	startPipeList(PIPES)
+	startPipeList(PIPES, false)
+end)
+
+btnPipeLoop.MouseButton1Click:Connect(function()
+	if pipeLoopActive then
+		stopAll(false)
+		setStatus("Авто-цикл труб остановлен", C.muted)
+	else
+		startPipeList(PIPES, true)
+	end
+end)
+
+btnLoopPause.MouseButton1Click:Connect(function()
+	loopDelayIndex = loopDelayIndex + 1
+	if loopDelayIndex > #LOOP_DELAY_MODES then
+		loopDelayIndex = 1
+	end
+	btnLoopPause.Text = "Пауза: " .. tostring(LOOP_DELAY_MODES[loopDelayIndex]) .. "с"
 end)
 
 btnStop.MouseButton1Click:Connect(function()
@@ -1892,14 +1997,14 @@ btnHeight.MouseButton1Click:Connect(function()
 end)
 
 btnKillPumps.MouseButton1Click:Connect(function()
-	local count = disableNearbyPumps(SETTINGS.PUMP_RANGE)
+	local count = disableNearbyPumps()
 	if count > 0 then
 		setStatus("Выключено насосов: " .. tostring(count), C.ok)
 		task.delay(0.25, function()
 			pcall(refreshPumpIndicator)
 		end)
 	else
-		setStatus("Нет активных насосов рядом", C.warn)
+		setStatus("Нет активных насосов в радиусе", C.warn)
 	end
 end)
 
@@ -1920,6 +2025,19 @@ btnTpPumps.MouseButton1Click:Connect(function()
 end)
 
 btnUnderFloor.MouseButton1Click:Connect(toggleUnderFloor)
+
+btnSabotageRange.MouseButton1Click:Connect(function()
+	rangeModeIndex = rangeModeIndex + 1
+	if rangeModeIndex > #RANGE_MODES then
+		rangeModeIndex = 1
+	end
+	local r = getActiveRange()
+	btnSabotageRange.Text = "Дист. нажатия: " .. tostring(r) .. "м"
+	setStatus("Радиус сканера и клика: " .. tostring(r) .. "м", C.text)
+	if activeTab == "sabotage" then
+		scanNearbyControls()
+	end
+end)
 
 btnScanConsole.MouseButton1Click:Connect(scanNearbyControls)
 
@@ -1948,4 +2066,4 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 switchTab("pipes")
-print("[Naramato Hub + Tabbed UI + UnderFloor] Загружен успешно")
+print("[Naramato Hub + Auto Pipe Hit] Загружен успешно")
