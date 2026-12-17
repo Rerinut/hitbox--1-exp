@@ -809,15 +809,17 @@ do
 			end)
 		end
 
-		pcall(function()
-			if prompt and prompt.Parent then
-				prompt.RequiresLineOfSight = orig.los
-				prompt.HoldDuration = orig.hold
-				prompt.MaxActivationDistance = orig.dist
-			end
+		task.delay(0.25, function()
+			pcall(function()
+				if prompt and prompt.Parent then
+					prompt.RequiresLineOfSight = orig.los
+					prompt.HoldDuration = orig.hold
+					prompt.MaxActivationDistance = orig.dist
+				end
+			end)
+			promptInFlight[prompt] = nil
 		end)
 
-		promptInFlight[prompt] = nil
 		return success
 	end
 
@@ -841,10 +843,12 @@ do
 			ok = pcall(fireclickdetector, cd)
 		end
 
-		pcall(function()
-			if cd and cd.Parent then
-				cd.MaxActivationDistance = origDist
-			end
+		task.delay(0.25, function()
+			pcall(function()
+				if cd and cd.Parent then
+					cd.MaxActivationDistance = origDist
+				end
+			end)
 		end)
 
 		return ok
@@ -866,8 +870,13 @@ do
 		local fullText = Util.utf8Lower(prompt.ObjectText)
 			.. " " .. Util.utf8Lower(prompt.ActionText)
 			.. " " .. Util.utf8Lower(prompt.Name)
-		if prompt.Parent then
-			fullText = fullText .. " " .. Util.utf8Lower(prompt.Parent.Name)
+		local p1 = prompt.Parent
+		if p1 then
+			fullText = fullText .. " " .. Util.utf8Lower(p1.Name)
+			local p2 = p1.Parent
+			if p2 and p2 ~= Workspace and GENERIC_PART_NAMES[string.lower(p1.Name)] then
+				fullText = fullText .. " " .. Util.utf8Lower(p2.Name)
+			end
 		end
 
 		if string.find(fullText, "насос охлажд", 1, true)
@@ -877,12 +886,14 @@ do
 		end
 
 		local hasPumpWord = string.find(fullText, "насос", 1, true) or string.find(fullText, "pump", 1, true)
-		local hasChannel = string.find(fullText, "альфа", 1, true)
+		local hasQualifier = string.find(fullText, "альфа", 1, true)
 			or string.find(fullText, "бета", 1, true)
 			or string.find(fullText, "alpha", 1, true)
 			or string.find(fullText, "beta", 1, true)
+			or string.find(fullText, "охлажд", 1, true)
+			or string.find(fullText, "cool", 1, true)
 
-		return hasPumpWord and hasChannel
+		return hasPumpWord and hasQualifier
 	end
 
 	local function classifyColor(col)
@@ -894,7 +905,9 @@ do
 		return nil
 	end
 
-	local function flushPendingPumps(now)
+	local lastFullPromptScan = 0
+
+	local function flushPendingPumps(now, forceScan)
 		for obj, status in pairs(Cache.pendingPromptCheck) do
 			if not obj.Parent or not obj:IsDescendantOf(Workspace) then
 				Cache.pendingPromptCheck[obj] = nil
@@ -908,6 +921,19 @@ do
 				Cache.pendingPromptCheck[obj] = now + 1.5
 			elseif type(status) == "number" and now >= status then
 				Cache.pendingPromptCheck[obj] = nil
+			end
+		end
+
+		-- Периодически проверяем уже известные промпты на случай смены текста/свойств позже
+		if forceScan or (now - lastFullPromptScan) >= 3.0 then
+			lastFullPromptScan = now
+			for obj in pairs(Cache.prompts) do
+				if not obj.Parent or not obj:IsDescendantOf(Workspace) then
+					Cache.prompts[obj] = nil
+					Cache.knownPumps[obj] = nil
+				elseif not Cache.knownPumps[obj] and Pump.isCoolingPumpPrompt(obj) then
+					Cache.knownPumps[obj] = true
+				end
 			end
 		end
 	end
@@ -936,24 +962,59 @@ do
 		if promptPos then
 			local now = tick()
 			local entry = pumpNearbyCache[prompt]
-			if not entry or (now - entry.time) > 5.0 then
+			local needsRebuild = not entry
+			if not needsRebuild then
+				if #entry.parts == 0 and (now - entry.time) > 10.0 then
+					needsRebuild = true
+				else
+					for _, obj in ipairs(entry.parts) do
+						if not obj or not obj.Parent then
+							needsRebuild = true
+							break
+						end
+					end
+				end
+			end
+
+			if needsRebuild then
 				local nearList = {}
+				local seen = {}
+				local function addPartAndLights(part)
+					if not seen[part] then
+						seen[part] = true
+						table.insert(nearList, part)
+					end
+					for _, ch in ipairs(part:GetChildren()) do
+						if ch:IsA("Light") and not seen[ch] then
+							seen[ch] = true
+							table.insert(nearList, ch)
+						end
+					end
+				end
+
+				-- Один раз ищем внутри родителя (включая детали с CanQuery = false), затем кэшируем
+				local searchRoot = btnPart and btnPart.Parent or prompt.Parent
+				if searchRoot and searchRoot ~= Workspace then
+					for _, obj in ipairs(searchRoot:GetDescendants()) do
+						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
+							if (obj.Position - promptPos).Magnitude <= 1.8 then
+								addPartAndLights(obj)
+							end
+						end
+					end
+				end
+
 				local okBounds, parts = pcall(function()
 					return Workspace:GetPartBoundsInRadius(promptPos, 1.8)
 				end)
 				if okBounds and type(parts) == "table" then
 					for _, obj in ipairs(parts) do
 						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
-							table.insert(nearList, obj)
-						end
-					end
-				elseif btnPart and btnPart.Parent and btnPart.Parent ~= Workspace then
-					for _, obj in ipairs(btnPart.Parent:GetChildren()) do
-						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 and (obj.Position - promptPos).Magnitude <= 1.8 then
-							table.insert(nearList, obj)
+							addPartAndLights(obj)
 						end
 					end
 				end
+
 				entry = { parts = nearList, time = now }
 				pumpNearbyCache[prompt] = entry
 			end
@@ -962,9 +1023,15 @@ do
 			local foundRed = false
 			for _, obj in ipairs(entry.parts) do
 				if obj and obj.Parent then
-					local c = classifyColor(obj.Color)
-					if c == "GREEN" then foundGreen = true end
-					if c == "RED" then foundRed = true end
+					if obj:IsA("BasePart") then
+						local c = classifyColor(obj.Color)
+						if c == "GREEN" then foundGreen = true end
+						if c == "RED" then foundRed = true end
+					elseif obj:IsA("Light") and obj.Enabled then
+						local c = classifyColor(obj.Color)
+						if c == "GREEN" then foundGreen = true end
+						if c == "RED" then foundRed = true end
+					end
 				end
 			end
 
@@ -975,14 +1042,14 @@ do
 		return "UNKNOWN"
 	end
 
-	function Pump.processPumps(triggerActive)
+	function Pump.processPumps(triggerActive, forceScan)
 		local char = player.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		local myPos = hrp and hrp.Position
 		local limit = Util.getActiveRange()
 		local now = tick()
 
-		flushPendingPumps(now)
+		flushPendingPumps(now, forceScan)
 
 		local onTotal = 0
 		local onInRange = 0
@@ -1038,7 +1105,7 @@ do
 	end
 
 	function Pump.findPumpConsolePosition()
-		flushPendingPumps(tick())
+		flushPendingPumps(tick(), true)
 		local positions = {}
 		for obj in pairs(Cache.knownPumps) do
 			if not obj.Parent or not obj:IsDescendantOf(Workspace) then
@@ -2774,7 +2841,7 @@ do
 	end)
 
 	UI.btnKillPumps.MouseButton1Click:Connect(function()
-		local count = Pump.processPumps(true)
+		local count = Pump.processPumps(true, true)
 		if count > 0 then
 			UI.setStatus("Выключено насосов: " .. tostring(count), C.ok)
 			task.delay(0.25, function()
@@ -2793,6 +2860,9 @@ do
 			S.autoPumpSabotage and "Авто-сброс насосов ВКЛ" or "Авто-сброс насосов ВЫКЛ",
 			S.autoPumpSabotage and C.ok or C.muted
 		)
+		if S.autoPumpSabotage then
+			task.spawn(Pump.processPumps, true, true)
+		end
 	end)
 
 	UI.btnTpPumps.MouseButton1Click:Connect(function()
