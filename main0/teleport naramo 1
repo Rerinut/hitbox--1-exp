@@ -91,6 +91,7 @@ local POINTS = {
 	GEN         = Vector3.new(-1714.53, 133.61, 3343.56),
 	COMM        = Vector3.new(-2708.10, 231.62, 3462.68),
 	OUTER_HATCH = Vector3.new(-4199.15, 83.73, 3998.44),
+	INNER       = Vector3.new(-1878.90, 78.50, 4815.45),
 }
 
 local RAID_POINTS = {
@@ -160,6 +161,8 @@ local Util = {}
 local Cache = {
 	prompts = {},
 	clickDetectors = {},
+	knownPumps = {},
+	pendingPromptCheck = {},
 }
 local Physics = {}
 local Pump = {}
@@ -313,9 +316,11 @@ do
 	end
 
 	local function registerInteractable(inst)
-		if inst:IsA("ProximityPrompt") then
+		local cn = inst.ClassName
+		if cn == "ProximityPrompt" then
 			Cache.prompts[inst] = true
-		elseif inst:IsA("ClickDetector") then
+			Cache.pendingPromptCheck[inst] = true
+		elseif cn == "ClickDetector" then
 			Cache.clickDetectors[inst] = true
 		end
 	end
@@ -323,6 +328,8 @@ do
 	local function unregisterInteractable(inst)
 		Cache.prompts[inst] = nil
 		Cache.clickDetectors[inst] = nil
+		Cache.knownPumps[inst] = nil
+		Cache.pendingPromptCheck[inst] = nil
 	end
 
 	function Cache.init()
@@ -332,9 +339,16 @@ do
 		trackConn(player.CharacterAdded, hookCharacter)
 		trackConn(Workspace.DescendantAdded, registerInteractable)
 		trackConn(Workspace.DescendantRemoving, unregisterInteractable)
-		for _, obj in ipairs(Workspace:GetDescendants()) do
-			registerInteractable(obj)
-		end
+		task.spawn(function()
+			local list = Workspace:GetDescendants()
+			for i = 1, #list do
+				if not S.isAlive then return end
+				registerInteractable(list[i])
+				if i % 5000 == 0 then
+					task.wait()
+				end
+			end
+		end)
 	end
 end
 
@@ -366,8 +380,7 @@ do
 			return nil
 		end
 
-		local now = tick()
-		if cachedVehicleInfo and cachedVehicleInfo.seat == seat and (now - cachedVehicleInfo.time) < 1.0 then
+		if cachedVehicleInfo and cachedVehicleInfo.seat == seat and seat.Parent then
 			if not cachedVehicleInfo.model or cachedVehicleInfo.model.Parent then
 				return cachedVehicleInfo
 			end
@@ -435,7 +448,6 @@ do
 			model = vehicleModel,
 			parts = parts,
 			allParts = allParts,
-			time = now,
 		}
 		return cachedVehicleInfo
 	end
@@ -455,6 +467,7 @@ do
 
 		if vehicle and seat and seat.Parent then
 			local seatCF = seat.CFrame
+			local jumpDist = (seatCF.Position - destPos).Magnitude
 			local yaw = targetYaw
 			if not yaw then
 				local _, currentYaw, _ = seatCF:ToEulerAnglesYXZ()
@@ -481,17 +494,23 @@ do
 				end
 			end
 
-			if char and char.Parent and (not vehicle.model or not char:IsDescendantOf(vehicle.model)) then
+			if char and char.Parent and jumpDist > 2.0 and (not vehicle.model or not char:IsDescendantOf(vehicle.model)) then
 				pcall(function()
 					char:PivotTo(delta * char:GetPivot())
 				end)
 			end
 
-			for _, part in ipairs(vehicle.allParts) do
-				if part and part.Parent then
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
+			local needFullVelReset = jumpDist > 1.0 or seat.AssemblyLinearVelocity.Magnitude > 3.0
+			if needFullVelReset then
+				for _, part in ipairs(vehicle.allParts) do
+					if part and part.Parent then
+						part.AssemblyLinearVelocity = Vector3.zero
+						part.AssemblyAngularVelocity = Vector3.zero
+					end
 				end
+			else
+				seat.AssemblyLinearVelocity = Vector3.zero
+				seat.AssemblyAngularVelocity = Vector3.zero
 			end
 			if hrp and hrp.Parent then
 				hrp.AssemblyLinearVelocity = Vector3.zero
@@ -742,6 +761,7 @@ do
 	local promptInFlight = setmetatable({}, { __mode = "k" })
 	local originalDetectorDist = setmetatable({}, { __mode = "k" })
 	local promptCooldowns = setmetatable({}, { __mode = "k" })
+	local pumpNearbyCache = setmetatable({}, { __mode = "k" })
 
 	local GENERIC_PART_NAMES = {
 		part = true, union = true, meshpart = true, wedgepart = true,
@@ -874,6 +894,24 @@ do
 		return nil
 	end
 
+	local function flushPendingPumps(now)
+		for obj, status in pairs(Cache.pendingPromptCheck) do
+			if not obj.Parent or not obj:IsDescendantOf(Workspace) then
+				Cache.pendingPromptCheck[obj] = nil
+				Cache.prompts[obj] = nil
+				Cache.knownPumps[obj] = nil
+			elseif Pump.isCoolingPumpPrompt(obj) then
+				Cache.knownPumps[obj] = true
+				Cache.pendingPromptCheck[obj] = nil
+			elseif status == true then
+				-- Отложенная перепроверка на случай поздней репликации ObjectText при стриминге
+				Cache.pendingPromptCheck[obj] = now + 1.5
+			elseif type(status) == "number" and now >= status then
+				Cache.pendingPromptCheck[obj] = nil
+			end
+		end
+	end
+
 	function Pump.getPumpState(prompt)
 		local btnPart = Util.getInteractablePart(prompt)
 		if btnPart then
@@ -895,33 +933,38 @@ do
 		end
 
 		local promptPos = Util.getInteractableWorldPos(prompt)
-		local searchRoot = btnPart and btnPart.Parent or prompt.Parent
-		if promptPos and searchRoot then
-			local foundGreen = false
-			local foundRed = false
-
-			if searchRoot ~= Workspace then
-				for _, obj in ipairs(searchRoot:GetDescendants()) do
-					if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
-						if (obj.Position - promptPos).Magnitude <= 1.8 then
-							local c = classifyColor(obj.Color)
-							if c == "GREEN" then foundGreen = true end
-							if c == "RED" then foundRed = true end
-						end
-					end
-				end
-			else
+		if promptPos then
+			local now = tick()
+			local entry = pumpNearbyCache[prompt]
+			if not entry or (now - entry.time) > 5.0 then
+				local nearList = {}
 				local okBounds, parts = pcall(function()
 					return Workspace:GetPartBoundsInRadius(promptPos, 1.8)
 				end)
 				if okBounds and type(parts) == "table" then
 					for _, obj in ipairs(parts) do
 						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
-							local c = classifyColor(obj.Color)
-							if c == "GREEN" then foundGreen = true end
-							if c == "RED" then foundRed = true end
+							table.insert(nearList, obj)
 						end
 					end
+				elseif btnPart and btnPart.Parent and btnPart.Parent ~= Workspace then
+					for _, obj in ipairs(btnPart.Parent:GetChildren()) do
+						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 and (obj.Position - promptPos).Magnitude <= 1.8 then
+							table.insert(nearList, obj)
+						end
+					end
+				end
+				entry = { parts = nearList, time = now }
+				pumpNearbyCache[prompt] = entry
+			end
+
+			local foundGreen = false
+			local foundRed = false
+			for _, obj in ipairs(entry.parts) do
+				if obj and obj.Parent then
+					local c = classifyColor(obj.Color)
+					if c == "GREEN" then foundGreen = true end
+					if c == "RED" then foundRed = true end
 				end
 			end
 
@@ -939,15 +982,18 @@ do
 		local limit = Util.getActiveRange()
 		local now = tick()
 
+		flushPendingPumps(now)
+
 		local onTotal = 0
 		local onInRange = 0
 		local offTotal = 0
 		local triggeredCount = 0
 
-		for obj in pairs(Cache.prompts) do
+		for obj in pairs(Cache.knownPumps) do
 			if not obj.Parent or not obj:IsDescendantOf(Workspace) then
+				Cache.knownPumps[obj] = nil
 				Cache.prompts[obj] = nil
-			elseif Pump.isCoolingPumpPrompt(obj) then
+			else
 				local state = Pump.getPumpState(obj)
 				if state == "ON" then
 					onTotal = onTotal + 1
@@ -992,11 +1038,12 @@ do
 	end
 
 	function Pump.findPumpConsolePosition()
+		flushPendingPumps(tick())
 		local positions = {}
-		for obj in pairs(Cache.prompts) do
+		for obj in pairs(Cache.knownPumps) do
 			if not obj.Parent or not obj:IsDescendantOf(Workspace) then
-				Cache.prompts[obj] = nil
-			elseif Pump.isCoolingPumpPrompt(obj) then
+				Cache.knownPumps[obj] = nil
+			else
 				local pos = Util.getInteractableWorldPos(obj)
 				if pos then
 					table.insert(positions, pos)
@@ -1568,7 +1615,9 @@ do
 	UI.btnGen = UIFactory.makeButton(rowObj1, "Генератор", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 1)
 	UI.btnComm = UIFactory.makeButton(rowObj1, "Коммуникация", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 2)
 
-	UI.btnOuterHatch = UIFactory.makeButton(pagePoints, "Внешний люк", UDim2.new(1, 0, 0, 28), nil, C.purple, 3)
+	local rowObj2 = UIFactory.makeRow(pagePoints, 28, 3, 4)
+	UI.btnOuterHatch = UIFactory.makeButton(rowObj2, "Внешний люк", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 1)
+	UI.btnInner = UIFactory.makeButton(rowObj2, "Внутренний", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 2)
 
 	UIFactory.makeSectionTitle(pagePoints, "Точки рейда:", 4)
 
@@ -2317,10 +2366,17 @@ function Tasks.toggleUnderFloor()
 			local inVehicle = hum.SeatPart and not hum.SeatPart.Anchored
 			if not inVehicle then
 				hum.PlatformStand = true
+				Physics.moveTarget(hum, hrp, hiddenPos, yaw)
 			else
 				hum.PlatformStand = false
+				local seat = hum.SeatPart
+				if (seat.Position - hiddenPos).Magnitude > 0.35 or seat.AssemblyLinearVelocity.Magnitude > 6 then
+					Physics.moveTarget(hum, hrp, hiddenPos, yaw)
+				else
+					seat.AssemblyLinearVelocity = Vector3.zero
+					seat.AssemblyAngularVelocity = Vector3.zero
+				end
 			end
-			Physics.moveTarget(hum, hrp, hiddenPos, yaw)
 
 			RunService.Heartbeat:Wait()
 		end
@@ -2367,7 +2423,17 @@ function Tasks.startQuickTP(targetPos, label)
 			if not hrp.Parent or hum.Health <= 0 then break end
 
 			local inVehicle = hum.SeatPart and not hum.SeatPart.Anchored
-			Physics.moveTarget(hum, hrp, destPos, inVehicle and holdYaw or nil)
+			if inVehicle then
+				local seat = hum.SeatPart
+				if (seat.Position - destPos).Magnitude > 1.5 or seat.AssemblyLinearVelocity.Magnitude > 15 then
+					Physics.moveTarget(hum, hrp, destPos, holdYaw)
+				else
+					seat.AssemblyLinearVelocity = Vector3.zero
+					seat.AssemblyAngularVelocity = Vector3.zero
+				end
+			else
+				Physics.moveTarget(hum, hrp, destPos, nil)
+			end
 
 			if not hum.SeatPart and hum.FloorMaterial ~= Enum.Material.Air then
 				hum:ChangeState(Enum.HumanoidStateType.Jumping)
@@ -2579,7 +2645,7 @@ task.spawn(function()
 		if ok and S.autoPumpSabotage and count > 0 then
 			UI.setStatus("Сброшено насосов: " .. tostring(count), C.ok)
 		end
-		task.wait(S.autoPumpSabotage and 0.25 or 0.35)
+		task.wait(S.autoPumpSabotage and 0.25 or 0.55)
 	end
 end)
 
@@ -2662,6 +2728,7 @@ do
 	UI.btnGen.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.GEN, "Генератор") end)
 	UI.btnComm.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.COMM, "Коммуникация") end)
 	UI.btnOuterHatch.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.OUTER_HATCH, "Внешний люк") end)
+	UI.btnInner.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.INNER, "Внутренний") end)
 
 	UI.btnSavePoint.MouseButton1Click:Connect(function()
 		local char = player.Character
