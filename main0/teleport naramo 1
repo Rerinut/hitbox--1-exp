@@ -214,7 +214,16 @@ do
 			end
 			return false
 		end)
-		return ok and hasForeign or false
+		if ok then
+			return hasForeign
+		end
+		for b1 in string.gmatch(str, "([\194-\244])[\128-\191]") do
+			local byte1 = string.byte(b1)
+			if byte1 ~= 208 and byte1 ~= 209 then
+				return true
+			end
+		end
+		return false
 	end
 
 	function Util.escapeRich(str)
@@ -1982,7 +1991,7 @@ do
 	-- ПЛАВАЮЩЕЕ ОКНО ЧАТ-ЛОГА
 	local chatFrame = Instance.new("Frame")
 	chatFrame.Size = UDim2.new(0, 325, 0, 195)
-	chatFrame.Position = UDim2.new(0, 330, 0.20, 0)
+	chatFrame.Position = UDim2.new(0, 344, 0.20, 0)
 	chatFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
 	chatFrame.BackgroundTransparency = ALPHA_MODES[S.alphaIndex]
 	chatFrame.BorderSizePixel = 0
@@ -2172,8 +2181,11 @@ do
 	local recentMap = {}
 	local translationCache = {}
 	local inFlightTranslations = {}
+	local providerCooldown = {}
 	local translationCacheCount = 0
 	local msgCounter = 0
+	local lastTranslateErr = nil
+	local nextErrHintAt = 0
 
 	local httpRequest = (syn and syn.request)
 		or (http and http.request)
@@ -2182,20 +2194,24 @@ do
 		or request
 
 	function Chat.smartHttpGet(url)
+		local errReason = nil
 		if type(httpRequest) == "function" then
 			local ok, res = pcall(httpRequest, {
 				Url = url,
 				Method = "GET",
 				Headers = {
 					["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-					["Accept"] = "application/json, text/plain, */*",
+					["Accept"] = "*/*",
 				},
 			})
-			if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
-				local code = tonumber(res.StatusCode) or 200
-				if code >= 200 and code < 300 then
-					return res.Body
+			if ok and type(res) == "table" then
+				local code = tonumber(res.StatusCode)
+				if type(res.Body) == "string" and res.Body ~= "" and (not code or (code >= 200 and code < 300)) then
+					return res.Body, nil
 				end
+				errReason = code and ("HTTP " .. tostring(code)) or "empty"
+			else
+				errReason = "req_err"
 			end
 		end
 
@@ -2203,40 +2219,124 @@ do
 			return game:HttpGet(url)
 		end)
 		if ok2 and type(body) == "string" and body ~= "" then
-			return body
+			return body, nil
 		end
 
+		return nil, errReason or "нет HTTP"
+	end
+
+	local function parseGoogleArray(data)
+		if type(data) ~= "table" then return nil end
+		if type(data.sentences) == "table" then
+			local out = {}
+			for _, s in ipairs(data.sentences) do
+				if type(s) == "table" and s.trans ~= nil then
+					table.insert(out, tostring(s.trans))
+				end
+			end
+			local res = table.concat(out, "")
+			return (res ~= "") and res or nil
+		end
+		if type(data[1]) == "string" then
+			return (data[1] ~= "") and data[1] or nil
+		end
+		if type(data[1]) == "table" then
+			if type(data[1][1]) == "table" then
+				local out = {}
+				for _, seg in ipairs(data[1]) do
+					if type(seg) == "table" and seg[1] ~= nil then
+						table.insert(out, tostring(seg[1]))
+					end
+				end
+				local res = table.concat(out, "")
+				return (res ~= "") and res or nil
+			elseif type(data[1][1]) == "string" then
+				local out = {}
+				for _, seg in ipairs(data) do
+					if type(seg) == "table" and seg[1] ~= nil then
+						table.insert(out, tostring(seg[1]))
+					end
+				end
+				local res = table.concat(out, "")
+				return (res ~= "") and res or nil
+			end
+		end
 		return nil
 	end
 
-	local function tryGoogleTranslate(text, sourceLang, targetLang)
+	local function tryGoogleSingle(host, text, sourceLang, targetLang)
 		local encoded = HttpService:UrlEncode(text)
 		local url = string.format(
-			"https://translate.googleapis.com/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
+			"https://%s/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
+			host,
 			sourceLang,
 			targetLang,
 			encoded
 		)
+		local raw, err = Chat.smartHttpGet(url)
+		if not raw then return nil, err end
 
-		local raw = Chat.smartHttpGet(url)
-		if not raw then return nil end
+		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
+		if not okJson then return nil, "json" end
+		local parsed = parseGoogleArray(data)
+		return parsed, parsed and nil or "parse"
+	end
 
-		local okJson, data = pcall(function()
-			return HttpService:JSONDecode(raw)
-		end)
-		if not okJson or type(data) ~= "table" or type(data[1]) ~= "table" then
-			return nil
+	local function tryGoogleClients5(text, sourceLang, targetLang)
+		local encoded = HttpService:UrlEncode(text)
+		local url = string.format(
+			"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=%s&tl=%s&q=%s",
+			sourceLang,
+			targetLang,
+			encoded
+		)
+		local raw, err = Chat.smartHttpGet(url)
+		if not raw then return nil, err end
+
+		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
+		if not okJson then return nil, "json" end
+		local parsed = parseGoogleArray(data)
+		return parsed, parsed and nil or "parse"
+	end
+
+	local function tryGoogleMobileHtml(text, sourceLang, targetLang)
+		local encoded = HttpService:UrlEncode(text)
+		local url = string.format(
+			"https://translate.google.com/m?sl=%s&tl=%s&q=%s",
+			sourceLang,
+			targetLang,
+			encoded
+		)
+		local raw, err = Chat.smartHttpGet(url)
+		if not raw then return nil, err end
+
+		local inner = string.match(raw, '<div[^>]-class=["\']?result%-container["\']?[^>]*>(.-)</div>')
+		if not inner or inner == "" then
+			return nil, "html"
 		end
+		inner = string.gsub(inner, "<[^>]+>", "")
+		inner = string.match(Util.unescapeHtml(inner), "^%s*(.-)%s*$")
+		return (inner ~= "") and inner or nil, nil
+	end
 
-		local parts = {}
-		for _, seg in ipairs(data[1]) do
-			if type(seg) == "table" and seg[1] ~= nil then
-				table.insert(parts, tostring(seg[1]))
-			end
+	local function tryFtApiTranslate(text, sourceLang, targetLang)
+		local encoded = HttpService:UrlEncode(text)
+		local url
+		if sourceLang == "auto" then
+			url = string.format("https://ftapi.pythonanywhere.com/translate?dl=%s&text=%s", targetLang, encoded)
+		else
+			url = string.format("https://ftapi.pythonanywhere.com/translate?sl=%s&dl=%s&text=%s", sourceLang, targetLang, encoded)
 		end
+		local raw, err = Chat.smartHttpGet(url)
+		if not raw then return nil, err end
 
-		local translated = table.concat(parts, "")
-		return (translated ~= "") and translated or nil
+		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
+		if not okJson or type(data) ~= "table" then return nil, "json" end
+		local res = data["destination-text"]
+		if type(res) == "string" and res ~= "" then
+			return Util.unescapeHtml(res), nil
+		end
+		return nil, "empty"
 	end
 
 	local function tryMyMemoryTranslate(text, sourceLang, targetLang)
@@ -2249,27 +2349,37 @@ do
 			targetLang
 		)
 
-		local raw = Chat.smartHttpGet(url)
-		if not raw then return nil end
+		local raw, err = Chat.smartHttpGet(url)
+		if not raw then return nil, err end
 
-		local okJson, data = pcall(function()
-			return HttpService:JSONDecode(raw)
-		end)
+		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
 		if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
-			return nil
+			return nil, "json"
 		end
 
 		local translated = Util.unescapeHtml(tostring(data.responseData.translatedText or ""))
-		if translated ~= "" and not string.find(translated, "MYMEMORY WARNING", 1, true) then
-			return translated
+		if string.find(translated, "MYMEMORY WARNING", 1, true) then
+			return nil, "quota"
 		end
-		return nil
+		if translated ~= "" then
+			return translated, nil
+		end
+		return nil, "empty"
 	end
+
+	local PROVIDERS = {
+		{ name = "gtx",     fn = function(t, s, d) return tryGoogleSingle("translate.googleapis.com", t, s, d) end },
+		{ name = "clients5",fn = tryGoogleClients5 },
+		{ name = "gweb",    fn = function(t, s, d) return tryGoogleSingle("translate.google.com", t, s, d) end },
+		{ name = "gmobile", fn = tryGoogleMobileHtml },
+		{ name = "ftapi",   fn = tryFtApiTranslate },
+		{ name = "mymem",   fn = tryMyMemoryTranslate },
+	}
 
 	function Chat.translateText(text, sourceLang, targetLang)
 		local cacheKey = sourceLang .. ">" .. targetLang .. ":" .. text
 		if translationCache[cacheKey] then
-			return translationCache[cacheKey]
+			return translationCache[cacheKey], nil
 		end
 
 		if inFlightTranslations[cacheKey] then
@@ -2279,28 +2389,50 @@ do
 				waited = waited + 0.08
 			end
 			if translationCache[cacheKey] then
-				return translationCache[cacheKey]
+				return translationCache[cacheKey], nil
 			end
 		end
 
 		inFlightTranslations[cacheKey] = true
-		local okCall, translated = pcall(function()
-			return tryGoogleTranslate(text, sourceLang, targetLang)
-				or tryMyMemoryTranslate(text, sourceLang, targetLang)
-		end)
+		local translated = nil
+		local errFound = nil
+		local now = tick()
+
+		for pass = 1, 2 do
+			for _, prov in ipairs(PROVIDERS) do
+				local blockedUntil = providerCooldown[prov.name] or 0
+				if (pass == 2 and blockedUntil > now) or (pass == 1 and blockedUntil <= now) then
+					local okCall, res, pErr = pcall(prov.fn, text, sourceLang, targetLang)
+					if okCall and type(res) == "string" and res ~= "" then
+						translated = res
+						providerCooldown[prov.name] = nil
+						break
+					else
+						errFound = pErr or (not okCall and "pcall") or "fail"
+						if errFound == "HTTP 429" or errFound == "HTTP 403" or errFound == "quota" then
+							providerCooldown[prov.name] = now + 90
+						end
+					end
+				end
+			end
+			if translated then break end
+		end
+
 		inFlightTranslations[cacheKey] = nil
 
-		if okCall and translated and translated ~= "" then
+		if translated and translated ~= "" then
 			if translationCacheCount >= SETTINGS.MAX_TRANSLATION_CACHE then
 				table.clear(translationCache)
 				translationCacheCount = 0
 			end
 			translationCache[cacheKey] = translated
 			translationCacheCount = translationCacheCount + 1
-			return translated
+			lastTranslateErr = nil
+			return translated, nil
 		end
 
-		return nil
+		lastTranslateErr = errFound or "недоступно"
+		return nil, lastTranslateErr
 	end
 
 	function Chat.splitChatChunks(text, maxLen)
@@ -2450,14 +2582,22 @@ do
 
 		if S.translateEnabled and Util.needsTranslationToRu(text) then
 			task.spawn(function()
-				local translated = Chat.translateText(text, "auto", "ru")
-				if S.isAlive and translated and lbl and lbl.Parent then
+				local translated, tErr = Chat.translateText(text, "auto", "ru")
+				if not S.isAlive or not lbl or not lbl.Parent then return end
+				if translated then
 					if Util.utf8Lower(translated) ~= Util.utf8Lower(text) then
 						local nearEnd = Chat.isChatNearBottom()
 						lbl.Text = baseLine .. string.format('\n<font color="#86EFAC">↳ %s</font>', Util.escapeRich(translated))
 						if nearEnd then
 							Chat.scrollChatBottom()
 						end
+					end
+				elseif tick() >= nextErrHintAt then
+					nextErrHintAt = tick() + 25
+					local nearEnd = Chat.isChatNearBottom()
+					lbl.Text = baseLine .. string.format('\n<font color="#FCA5A5">↳ [ошибка перевода: %s]</font>', Util.escapeRich(tErr or "?"))
+					if nearEnd then
+						Chat.scrollChatBottom()
 					end
 				end
 			end)
@@ -2473,12 +2613,12 @@ do
 		box.PlaceholderText = "Перевод на EN..."
 
 		task.spawn(function()
-			local enText = Chat.translateText(rawText, "ru", "en")
+			local enText, tErr = Chat.translateText(rawText, "ru", "en")
 			if not S.isAlive or not box or not box.Parent then return end
 
 			if not enText then
-				box.PlaceholderText = "Ошибка перевода"
-				task.wait(2.0)
+				box.PlaceholderText = "Ошибка перевода (" .. tostring(tErr or "?") .. ")"
+				task.wait(2.4)
 				if S.isAlive and box and box.Parent then
 					box.PlaceholderText = "По-русски (Enter -> EN)..."
 				end
@@ -2580,7 +2720,11 @@ do
 			local tcs = game:GetService("TextChatService")
 			trackConn(tcs.MessageReceived, function(textChatMessage)
 				local status = textChatMessage.Status
-				if status ~= Enum.TextChatMessageStatus.Success and status ~= Enum.TextChatMessageStatus.Unknown then
+				if status == Enum.TextChatMessageStatus.MessageTooLong
+					or status == Enum.TextChatMessageStatus.InvalidPrivacySettings
+					or status == Enum.TextChatMessageStatus.InvalidTextChannelPermissions
+					or status == Enum.TextChatMessageStatus.Floodchecked
+					or status == Enum.TextChatMessageStatus.Exception then
 					return
 				end
 				local src = textChatMessage.TextSource
