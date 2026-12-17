@@ -761,6 +761,7 @@ do
 	local promptInFlight = setmetatable({}, { __mode = "k" })
 	local originalDetectorDist = setmetatable({}, { __mode = "k" })
 	local promptCooldowns = setmetatable({}, { __mode = "k" })
+	local promptAttemptCount = setmetatable({}, { __mode = "k" })
 	local pumpNearbyCache = setmetatable({}, { __mode = "k" })
 
 	local GENERIC_PART_NAMES = {
@@ -788,6 +789,11 @@ do
 			originalPromptProps[prompt] = orig
 		end
 
+		local attempt = (promptAttemptCount[prompt] or 0) + 1
+		promptAttemptCount[prompt] = attempt
+		local mode = ((attempt - 1) % 4) + 1
+		local restoreDelay = 0.25
+
 		pcall(function()
 			prompt.RequiresLineOfSight = false
 			if orig.dist < range then
@@ -796,20 +802,41 @@ do
 		end)
 
 		local success = false
-		if type(fireproximityprompt) == "function" then
+		if mode == 1 and type(fireproximityprompt) == "function" then
 			success = pcall(fireproximityprompt, prompt)
+		elseif mode == 2 then
+			success = pcall(function()
+				prompt.HoldDuration = 0
+				prompt:InputHoldBegin()
+				task.wait(0.06)
+				prompt:InputHoldEnd()
+			end)
+		elseif mode == 3 and type(fireproximityprompt) == "function" then
+			pcall(function()
+				prompt.HoldDuration = 0
+			end)
+			success = pcall(fireproximityprompt, prompt)
+		else
+			local holdSec = math.max(0.06, orig.hold)
+			restoreDelay = math.max(0.25, holdSec + 0.25)
+			success = pcall(function()
+				prompt.HoldDuration = orig.hold
+				prompt:InputHoldBegin()
+				task.wait(holdSec + 0.08)
+				prompt:InputHoldEnd()
+			end)
 		end
 
 		if not success then
 			success = pcall(function()
 				prompt.HoldDuration = 0
 				prompt:InputHoldBegin()
-				task.wait(0.05)
+				task.wait(0.06)
 				prompt:InputHoldEnd()
 			end)
 		end
 
-		task.delay(0.25, function()
+		task.delay(restoreDelay, function()
 			pcall(function()
 				if prompt and prompt.Parent then
 					prompt.RequiresLineOfSight = orig.los
@@ -992,18 +1019,7 @@ do
 					end
 				end
 
-				-- Один раз ищем внутри родителя (включая детали с CanQuery = false), затем кэшируем
-				local searchRoot = btnPart and btnPart.Parent or prompt.Parent
-				if searchRoot and searchRoot ~= Workspace then
-					for _, obj in ipairs(searchRoot:GetDescendants()) do
-						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
-							if (obj.Position - promptPos).Magnitude <= 1.8 then
-								addPartAndLights(obj)
-							end
-						end
-					end
-				end
-
+				-- Сначала быстрый пространственный поиск, затем один раз ищем внутри родителя (включая CanQuery = false)
 				local okBounds, parts = pcall(function()
 					return Workspace:GetPartBoundsInRadius(promptPos, 1.8)
 				end)
@@ -1011,6 +1027,20 @@ do
 					for _, obj in ipairs(parts) do
 						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
 							addPartAndLights(obj)
+						end
+					end
+				end
+
+				local searchRoot = btnPart and btnPart.Parent or prompt.Parent
+				if searchRoot and searchRoot ~= Workspace then
+					local descs = searchRoot:GetDescendants()
+					local limitScan = math.min(#descs, 4000)
+					for i = 1, limitScan do
+						local obj = descs[i]
+						if obj:IsA("BasePart") and obj.Size.Magnitude < 4 then
+							if (obj.Position - promptPos).Magnitude <= 1.8 then
+								addPartAndLights(obj)
+							end
 						end
 					end
 				end
@@ -1051,9 +1081,11 @@ do
 
 		flushPendingPumps(now, forceScan)
 
+		local knownTotal = 0
 		local onTotal = 0
 		local onInRange = 0
 		local offTotal = 0
+		local unknownTotal = 0
 		local triggeredCount = 0
 
 		for obj in pairs(Cache.knownPumps) do
@@ -1061,6 +1093,7 @@ do
 				Cache.knownPumps[obj] = nil
 				Cache.prompts[obj] = nil
 			else
+				knownTotal = knownTotal + 1
 				local state = Pump.getPumpState(obj)
 				if state == "ON" then
 					onTotal = onTotal + 1
@@ -1078,7 +1111,10 @@ do
 						end
 					end
 				elseif state == "OFF" then
+					promptAttemptCount[obj] = nil
 					offTotal = offTotal + 1
+				else
+					unknownTotal = unknownTotal + 1
 				end
 			end
 		end
@@ -1097,11 +1133,11 @@ do
 			else
 				UI.pumpDot.BackgroundColor3 = C.dotGrey
 				UI.pumpTabDot.BackgroundColor3 = C.dotGrey
-				UI.btnKillPumps.Text = "Вырубить"
+				UI.btnKillPumps.Text = (knownTotal > 0) and "Вырубить [?]" or "Вырубить"
 			end
 		end
 
-		return triggeredCount
+		return triggeredCount, knownTotal, onTotal, onInRange, offTotal, unknownTotal
 	end
 
 	function Pump.findPumpConsolePosition()
@@ -2709,7 +2745,9 @@ end
 task.spawn(function()
 	while S.isAlive and UI.screenGui.Parent do
 		local ok, count = pcall(Pump.processPumps, S.autoPumpSabotage)
-		if ok and S.autoPumpSabotage and count > 0 then
+		if not ok then
+			warn("[Naramato Pump Error]:", count)
+		elseif S.autoPumpSabotage and count > 0 then
 			UI.setStatus("Сброшено насосов: " .. tostring(count), C.ok)
 		end
 		task.wait(S.autoPumpSabotage and 0.25 or 0.55)
@@ -2841,12 +2879,20 @@ do
 	end)
 
 	UI.btnKillPumps.MouseButton1Click:Connect(function()
-		local count = Pump.processPumps(true, true)
+		local count, knownTotal, onTotal, _, offTotal, unknownTotal = Pump.processPumps(true, true)
 		if count > 0 then
 			UI.setStatus("Выключено насосов: " .. tostring(count), C.ok)
-			task.delay(0.25, function()
+			task.delay(0.3, function()
 				if S.isAlive then pcall(Pump.processPumps, false) end
 			end)
+		elseif knownTotal == 0 then
+			UI.setStatus("Насосы не найдены (нужен скан)", C.warn)
+		elseif onTotal > 0 then
+			UI.setStatus("Насосы дальше " .. tostring(Util.getActiveRange()) .. "м", C.warn)
+		elseif unknownTotal > 0 then
+			UI.setStatus("Насосов: " .. tostring(unknownTotal) .. ", цвет неясен", C.warn)
+		elseif offTotal > 0 then
+			UI.setStatus("Все насосы уже выключены", C.muted)
 		else
 			UI.setStatus("Нет активных насосов в радиусе", C.warn)
 		end
@@ -2921,3 +2967,4 @@ end
 UI.switchTab("pipes")
 pcall(Pump.processPumps, false)
 print("[Naramato Hub + Auto Pipe Hit] Загружен успешно")
+
