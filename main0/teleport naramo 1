@@ -1,147 +1,145 @@
--- Глубокий скан пульта (Workspace + PlayerGui SurfaceGui)
+-- Полный скан всей папки FacilitySystems (без ограничения дистанции)
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
-
 local player = Players.LocalPlayer
-local char = player.Character
-local hrp = char and char:FindFirstChild("HumanoidRootPart")
-if not hrp then
-	warn("[DeepScan] Нет персонажа")
+
+local root = Workspace:FindFirstChild("FacilitySystems")
+if not root then
+	warn("[FullScan] Папка Workspace.FacilitySystems не найдена")
 	return
 end
 
-local RADIUS = 25
-local myPos = hrp.Position
-local results = {}
-local seen = {}
-
-local function getPos(inst)
-	if not inst then return nil end
-	if inst:IsA("BasePart") then return inst.Position end
-	if inst:IsA("Attachment") then return inst.WorldPosition end
-	if inst:IsA("Model") then return inst:GetPivot().Position end
-	return nil
-end
-
-local function trim(s)
-	return (string.match(tostring(s or ""), "^%s*(.-)%s*$"))
-end
-
-local function collectText(root)
-	local texts = {}
-	if not root then return "" end
-	if (root:IsA("TextButton") or root:IsA("TextLabel")) and trim(root.Text) ~= "" then
-		table.insert(texts, trim(root.Text))
-	end
-	for _, d in ipairs(root:GetDescendants()) do
-		if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then
-			local t = trim(d.Text)
-			if t ~= "" and #t <= 40 then
-				table.insert(texts, t)
-				if #texts >= 3 then break end
-			end
-		end
-	end
-	return table.concat(texts, " | ")
-end
-
-local function collectState(part)
-	local info = {}
-	if not part then return "-" end
-	if part:IsA("BasePart") then
-		table.insert(info, string.format("rgb=%.2f,%.2f,%.2f", part.Color.R, part.Color.G, part.Color.B))
-	end
-	local containers = {part, part.Parent}
-	for _, c in ipairs(containers) do
-		if c and c ~= Workspace then
-			for k, v in pairs(c:GetAttributes()) do
-				table.insert(info, k .. "=" .. tostring(v))
-			end
-			for _, ch in ipairs(c:GetChildren()) do
-				if ch:IsA("ValueBase") then
-					table.insert(info, ch.Name .. "=" .. tostring(ch.Value))
-				end
-			end
-		end
-	end
-	return (#info > 0) and table.concat(info, "; ") or "-"
-end
-
--- 1. ProximityPrompt и ClickDetector в Workspace
-for _, obj in ipairs(Workspace:GetDescendants()) do
+local lines = {}
+for _, obj in ipairs(root:GetDescendants()) do
 	if obj:IsA("ProximityPrompt") or obj:IsA("ClickDetector") then
 		local p = obj.Parent
-		local pos = getPos(p) or (p and getPos(p.Parent))
-		if pos then
-			local dist = (pos - myPos).Magnitude
-			if dist <= RADIUS then
-				local part = p:IsA("BasePart") and p or (p:IsA("Attachment") and p.Parent or nil)
-				table.insert(results, {
-					dist = dist,
-					line = string.format(
-						"%.1fm | %s | path=%s | pos=(%.1f,%.1f,%.1f) | obj=%q act=%q txt=%q | state=[%s]",
-						dist,
-						obj:IsA("ProximityPrompt") and ("PP(en=" .. tostring(obj.Enabled) .. ",hold=" .. string.format("%.1f", obj.HoldDuration) .. ")") or "CD",
-						obj:GetFullName(),
-						pos.X, pos.Y, pos.Z,
-						obj:IsA("ProximityPrompt") and (obj.ObjectText or "") or "",
-						obj:IsA("ProximityPrompt") and (obj.ActionText or "") or "",
-						collectText(part),
-						collectState(part)
-					)
-				})
+		local tag = obj:IsA("ProximityPrompt")
+			and string.format("PP(en=%s,hold=%.1f) obj=%q act=%q", tostring(obj.Enabled), obj.HoldDuration, obj.ObjectText, obj.ActionText)
+			or "CD"
+
+		local posStr = "-"
+		if p then
+			if p:IsA("BasePart") then
+				posStr = string.format("%.1f,%.1f,%.1f", p.Position.X, p.Position.Y, p.Position.Z)
+			elseif p:IsA("Attachment") then
+				posStr = string.format("%.1f,%.1f,%.1f", p.WorldPosition.X, p.WorldPosition.Y, p.WorldPosition.Z)
+			elseif p:IsA("Model") then
+				local cf = p:GetPivot()
+				posStr = string.format("%.1f,%.1f,%.1f", cf.Position.X, cf.Position.Y, cf.Position.Z)
 			end
 		end
-	end
-end
 
--- 2. SurfaceGui в Workspace И в PlayerGui
-local function scanSurfaceContainer(container, tag)
-	if not container then return end
-	for _, sg in ipairs(container:GetDescendants()) do
-		if sg:IsA("SurfaceGui") and sg.Enabled and not seen[sg] then
-			seen[sg] = true
-			local target = sg.Adornee or sg.Parent
-			local pos = getPos(target)
-			if pos then
-				local dist = (pos - myPos).Magnitude
-				if dist <= RADIUS then
-					for _, d in ipairs(sg:GetDescendants()) do
-						if d:IsA("GuiButton") and d.Visible then
-							local bg = d.BackgroundColor3
-							table.insert(results, {
-								dist = dist,
-								line = string.format(
-									"%.1fm | SGUI(%s):%s | path=%s | adornee=%s | pos=(%.1f,%.1f,%.1f) | txt=%q | bg=%.2f,%.2f,%.2f",
-									dist, tag, d.ClassName,
-									d:GetFullName(),
-									target and target:GetFullName() or "nil",
-									pos.X, pos.Y, pos.Z,
-									collectText(d),
-									bg.R, bg.G, bg.B
-								)
-							})
-						end
+		local extra = {}
+		if p and p:IsA("BasePart") then
+			table.insert(extra, string.format("rgb=%.2f,%.2f,%.2f", p.Color.R, p.Color.G, p.Color.B))
+		end
+		for _, c in ipairs({p, p and p.Parent}) do
+			if c and c ~= root then
+				for _, ch in ipairs(c:GetChildren()) do
+					if ch:IsA("ValueBase") then
+						table.insert(extra, ch.Name .. "=" .. tostring(ch.Value))
 					end
 				end
 			end
 		end
+
+		table.insert(lines, string.format("%s | %s | pos=(%s) | [%s]", obj:GetFullName(), tag, posStr, table.concat(extra, "; ")))
 	end
 end
 
-scanSurfaceContainer(Workspace, "WS")
-scanSurfaceContainer(player:FindFirstChild("PlayerGui"), "PG")
+table.sort(lines)
+table.insert(lines, 1, "=== FULL FACILITYSYSTEMS SCAN (" .. tostring(#lines) .. ") ===")
+local dump = table.concat(lines, "\n")
 
-table.sort(results, function(a, b) return a.dist < b.dist end)
-
-local out = { string.format("=== DEEP CONSOLE SCAN (found=%d, r=%dm) ===", #results, RADIUS) }
-for i = 1, math.min(#results, 80) do
-	table.insert(out, string.format("[%d] %s", i, results[i].line))
-end
-
-local dump = table.concat(out, "\n")
 print(dump)
 if type(setclipboard) == "function" then
 	pcall(setclipboard, dump)
-	print("[DeepScan] Скопировано в буфер обмена (" .. tostring(#results) .. " объектов)")
 end
+
+-- Окно на экране
+local GUI_NAME = "FullFacilityScanGui"
+local parentGui = (type(gethui) == "function" and gethui()) or player:WaitForChild("PlayerGui")
+local old = parentGui:FindFirstChild(GUI_NAME)
+if old then old:Destroy() end
+
+local sg = Instance.new("ScreenGui")
+sg.Name = GUI_NAME
+sg.ResetOnSpawn = false
+sg.DisplayOrder = 10000
+sg.Parent = parentGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 560, 0, 340)
+frame.Position = UDim2.new(0.5, -280, 0.5, -170)
+frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+frame.BorderSizePixel = 0
+frame.Parent = sg
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -170, 0, 32)
+title.Position = UDim2.new(0, 10, 0, 4)
+title.BackgroundTransparency = 1
+title.Text = "FacilitySystems • Найдено: " .. tostring(#lines - 1)
+title.TextColor3 = Color3.fromRGB(240, 242, 246)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local copyBtn = Instance.new("TextButton")
+copyBtn.Size = UDim2.new(0, 110, 0, 26)
+copyBtn.Position = UDim2.new(1, -150, 0, 7)
+copyBtn.BackgroundColor3 = Color3.fromRGB(38, 142, 76)
+copyBtn.Text = "Копировать"
+copyBtn.TextColor3 = Color3.new(1, 1, 1)
+copyBtn.Font = Enum.Font.GothamBold
+copyBtn.TextSize = 12
+copyBtn.Parent = frame
+Instance.new("UICorner", copyBtn).CornerRadius = UDim.new(0, 6)
+copyBtn.MouseButton1Click:Connect(function()
+	if type(setclipboard) == "function" then
+		pcall(setclipboard, dump)
+		copyBtn.Text = "Скопировано!"
+	end
+end)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 28, 0, 26)
+closeBtn.Position = UDim2.new(1, -34, 0, 7)
+closeBtn.BackgroundColor3 = Color3.fromRGB(182, 54, 54)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.Parent = frame
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+closeBtn.MouseButton1Click:Connect(function() sg:Destroy() end)
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -16, 1, -48)
+scroll.Position = UDim2.new(0, 8, 0, 40)
+scroll.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+scroll.BorderSizePixel = 0
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.ScrollBarThickness = 5
+scroll.Parent = sg and frame
+Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 6)
+
+local box = Instance.new("TextBox")
+box.Size = UDim2.new(1, -10, 0, 0)
+box.Position = UDim2.new(0, 5, 0, 5)
+box.AutomaticSize = Enum.AutomaticSize.Y
+box.BackgroundTransparency = 1
+box.Text = dump
+box.TextColor3 = Color3.fromRGB(220, 226, 235)
+box.Font = Enum.Font.Code
+box.TextSize = 11
+box.TextXAlignment = Enum.TextXAlignment.Left
+box.TextYAlignment = Enum.TextYAlignment.Top
+box.TextWrapped = true
+box.MultiLine = true
+box.ClearTextOnFocus = false
+box.TextEditable = false
+box.Parent = scroll
