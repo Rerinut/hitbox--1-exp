@@ -1,4 +1,4 @@
--- Naramato Hub (Саботаж CR, Точки и Чат)
+-- Naramato Hub (AXIOS Dark Style • Саботаж CR, Точки и Чат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -7,6 +7,7 @@ local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
@@ -53,7 +54,7 @@ local SETTINGS = {
 
 local RANGE_MODES = {20, 60, 150, 500}
 local EXTRA_HEIGHT_MODES = {0, 4, 8}
-local ALPHA_MODES = {0.55, 0.82, 0.20}
+local ALPHA_MODES = {0.22, 0.45, 0.08}
 
 local POINTS = {
 	GEN            = Vector3.new(-1714.53, 133.61, 3343.56),
@@ -71,26 +72,31 @@ local RAID_POINTS = {
 	{name = "Точка C", pos = Vector3.new(-518.74, 175.43, 230.00)},
 }
 
+-- Палитра в стиле AXIOS Dark Glass
 local C = {
-	bg        = Color3.fromRGB(20, 22, 28),
-	panel     = Color3.fromRGB(30, 33, 42),
-	card      = Color3.fromRGB(26, 29, 37),
-	stroke    = Color3.fromRGB(50, 56, 70),
-	text      = Color3.fromRGB(240, 242, 246),
-	muted     = Color3.fromRGB(155, 162, 176),
-	tabActive = Color3.fromRGB(48, 108, 195),
-	tabIdle   = Color3.fromRGB(30, 33, 42),
-	green     = Color3.fromRGB(38, 142, 76),
-	red       = Color3.fromRGB(182, 54, 54),
-	blue      = Color3.fromRGB(48, 108, 195),
-	purple    = Color3.fromRGB(88, 66, 152),
-	orange    = Color3.fromRGB(175, 92, 38),
-	teal      = Color3.fromRGB(36, 130, 148),
-	warn      = Color3.fromRGB(255, 198, 72),
-	ok        = Color3.fromRGB(86, 218, 128),
-	dotGreen  = Color3.fromRGB(46, 224, 102),
-	dotRed    = Color3.fromRGB(225, 62, 62),
-	dotGrey   = Color3.fromRGB(130, 138, 155),
+	window     = Color3.fromRGB(13, 14, 18),
+	panel      = Color3.fromRGB(18, 19, 24),
+	card       = Color3.fromRGB(27, 29, 36),
+	cardHover  = Color3.fromRGB(35, 38, 47),
+	tabActive  = Color3.fromRGB(32, 34, 42),
+	stroke     = Color3.fromRGB(52, 56, 68),
+	text       = Color3.fromRGB(240, 242, 247),
+	muted      = Color3.fromRGB(138, 144, 158),
+	accent     = Color3.fromRGB(46, 204, 146),
+	accentBg   = Color3.fromRGB(20, 66, 52),
+	toggleOff  = Color3.fromRGB(34, 36, 44),
+	knobOff    = Color3.fromRGB(145, 150, 164),
+	red        = Color3.fromRGB(214, 68, 76),
+	redBg      = Color3.fromRGB(58, 24, 28),
+	orange     = Color3.fromRGB(232, 138, 56),
+	orangeBg   = Color3.fromRGB(58, 38, 22),
+	blue       = Color3.fromRGB(72, 142, 242),
+	blueBg     = Color3.fromRGB(24, 40, 68),
+	warn       = Color3.fromRGB(250, 196, 82),
+	ok         = Color3.fromRGB(64, 218, 154),
+	dotGreen   = Color3.fromRGB(46, 224, 132),
+	dotRed     = Color3.fromRGB(228, 72, 78),
+	dotGrey    = Color3.fromRGB(115, 122, 138),
 }
 
 --------------------------------------------------------------------
@@ -117,12 +123,13 @@ local S = {
 	crToggledOnce = setmetatable({}, { __mode = "k" }),
 	crToggledCount = 0,
 	translateEnabled = true,
-	activeTab = "sabotage",
+	activeTab = "storm",
 }
 
 local UI = {
 	tabButtons = {},
 	tabPages = {},
+	toggles = {},
 }
 
 local Util = {}
@@ -253,6 +260,13 @@ do
 		if anchorCF then
 			S.previousPosition = anchorCF.Position
 		end
+	end
+
+	function Util.tween(obj, duration, props)
+		if not obj or not obj.Parent then return end
+		pcall(function()
+			TweenService:Create(obj, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+		end)
 	end
 end
 
@@ -542,7 +556,9 @@ do
 		S.underFloorActive = false
 		cachedVehicleInfo = nil
 
-		if UI.setUnderFloorUI then UI.setUnderFloorUI(false) end
+		if UI.toggles.underFloor then
+			UI.toggles.underFloor.setState(false)
+		end
 
 		S.taskId = S.taskId + 1
 		Physics.setNoClip(false)
@@ -899,23 +915,30 @@ do
 			end
 		end
 
-		if UI.pumpDot and UI.pumpTabDot and UI.btnKillPumps then
-			if onTotal > 0 then
-				UI.pumpDot.BackgroundColor3 = C.dotGreen
-				UI.pumpTabDot.BackgroundColor3 = C.dotGreen
-				UI.btnKillPumps.Text = (onInRange > 0)
-					and string.format("Вырубить (%d)", onInRange)
-					or "Вырубить [далеко]"
-			elseif offTotal > 0 then
-				UI.pumpDot.BackgroundColor3 = C.dotRed
-				UI.pumpTabDot.BackgroundColor3 = C.dotRed
-				UI.btnKillPumps.Text = "Вырубить"
+		local dotCol = C.dotGrey
+		local badgeText = "Нет данных"
+		local badgeCol = C.muted
+		if onTotal > 0 then
+			dotCol = C.dotGreen
+			if onInRange > 0 then
+				badgeText = string.format("Вырубить (%d)", onInRange)
+				badgeCol = C.red
 			else
-				UI.pumpDot.BackgroundColor3 = C.dotGrey
-				UI.pumpTabDot.BackgroundColor3 = C.dotGrey
-				UI.btnKillPumps.Text = (knownTotal > 0) and "Вырубить [?]" or "Вырубить"
+				badgeText = "Далеко"
+				badgeCol = C.warn
 			end
+		elseif offTotal > 0 then
+			dotCol = C.dotRed
+			badgeText = "Выключены"
+			badgeCol = C.muted
+		elseif knownTotal > 0 then
+			badgeText = "Вырубить [?]"
+			badgeCol = C.warn
 		end
+
+		if UI.pumpTabDot then UI.pumpTabDot.BackgroundColor3 = dotCol end
+		if UI.pillPumpDot then UI.pillPumpDot.BackgroundColor3 = dotCol end
+		if UI.killPumpsCard then UI.killPumpsCard.setBadge(badgeText, badgeCol) end
 
 		return triggeredCount, knownTotal, onTotal, onInRange, offTotal, unknownTotal
 	end
@@ -1002,8 +1025,8 @@ do
 	function Controls.resetStormValves()
 		table.clear(S.crToggledOnce)
 		S.crToggledCount = 0
-		if UI.btnResetValves and UI.btnResetValves.Parent then
-			UI.btnResetValves.Text = "Сброс клап. (0/2)"
+		if UI.resetValvesCard then
+			UI.resetValvesCard.setBadge("Сбросить (0/2)", C.muted)
 		end
 	end
 
@@ -1115,7 +1138,6 @@ do
 
 		local actions = {}
 
-		-- 1. Стержни управления: непрерывный подъём (MaxDist = 8.2)
 		local rodsUp = resolvePath(controls, "Reactor", "ControlRods", "Activate", "DownPrompt")
 		if rodsUp and rodsUp.Enabled then
 			local pos = Util.getInteractableWorldPos(rodsUp)
@@ -1127,12 +1149,10 @@ do
 			end
 		end
 
-		-- 2. Подача воды: быстрый спам пачками x5 (MaxDist = 10.0)
 		if Controls.burstFeedwaterDec(SETTINGS.FEED_BURST_COUNT, true) then
 			table.insert(actions, "Вода --")
 		end
 
-		-- 3. Клапаны охлаждения и воды (TOGGLE — по 1 разу за штурм, MaxDist = 10.0)
 		local valves = {
 			{ pp = resolvePath(controls, "Coolant", "CoolantValves", "Main", "ProximityPrompt"), name = "Клап. охл" },
 			{ pp = resolvePath(controls, "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt"), name = "Клап. воды" },
@@ -1152,8 +1172,8 @@ do
 							if ok and stillNear and not S.crToggledOnce[pp] then
 								S.crToggledOnce[pp] = true
 								S.crToggledCount = S.crToggledCount + 1
-								if UI.btnResetValves and UI.btnResetValves.Parent then
-									UI.btnResetValves.Text = string.format("Сброс клап. (%d/2)", math.min(2, S.crToggledCount))
+								if UI.resetValvesCard then
+									UI.resetValvesCard.setBadge(string.format("Сбросить (%d/2)", math.min(2, S.crToggledCount)), C.ok)
 								end
 							end
 						end)
@@ -1170,7 +1190,7 @@ do
 end
 
 --------------------------------------------------------------------
--- ФАБРИКА ИНТЕРФЕЙСА
+-- ФАБРИКА ИНТЕРФЕЙСА (СТИЛЬ AXIOS DARK GLASS)
 --------------------------------------------------------------------
 function UIFactory.mountGui(gui)
 	if type(gethui) == "function" then
@@ -1208,83 +1228,49 @@ end
 
 function UIFactory.addCorner(obj, radius)
 	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, radius or 7)
+	corner.CornerRadius = UDim.new(0, radius or 10)
 	corner.Parent = obj
+	return corner
 end
 
-function UIFactory.addStroke(obj, color, transparency)
+function UIFactory.addStroke(obj, color, transparency, thickness)
 	local st = Instance.new("UIStroke")
 	st.Color = color or C.stroke
-	st.Thickness = 1
-	st.Transparency = transparency or 0
+	st.Thickness = thickness or 1
+	st.Transparency = transparency or 0.45
 	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	st.Parent = obj
 	return st
 end
 
-function UIFactory.makeButton(parent, text, size, pos, color, order)
-	local btn = Instance.new("TextButton")
-	btn.Size = size
-	if pos then btn.Position = pos end
-	if order then btn.LayoutOrder = order end
-	btn.BackgroundColor3 = color
-	btn.BorderSizePixel = 0
-	btn.Text = text
-	btn.TextColor3 = Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 12
-	btn.AutoButtonColor = true
-	btn.Parent = parent
-	UIFactory.addCorner(btn, 7)
-	return btn
-end
+function UIFactory.makeLogo(parent, sizePx, pos)
+	local wrap = Instance.new("Frame")
+	wrap.Size = UDim2.new(0, sizePx, 0, sizePx)
+	wrap.Position = pos
+	wrap.BackgroundTransparency = 1
+	wrap.Parent = parent
 
-function UIFactory.makeRow(parent, height, order, padding)
-	local row = Instance.new("Frame")
-	row.LayoutOrder = order
-	row.Size = UDim2.new(1, 0, 0, height)
-	row.BackgroundTransparency = 1
-	row.Parent = parent
+	local outer = Instance.new("Frame")
+	outer.Size = UDim2.new(0.68, 0, 0.68, 0)
+	outer.AnchorPoint = Vector2.new(0.5, 0.5)
+	outer.Position = UDim2.new(0.5, 0, 0.5, 0)
+	outer.Rotation = 45
+	outer.BackgroundTransparency = 1
+	outer.Parent = wrap
+	UIFactory.addCorner(outer, 3)
+	UIFactory.addStroke(outer, C.text, 0.05, 2)
 
-	if padding then
-		local layout = Instance.new("UIListLayout")
-		layout.FillDirection = Enum.FillDirection.Horizontal
-		layout.Padding = UDim.new(0, padding)
-		layout.SortOrder = Enum.SortOrder.LayoutOrder
-		layout.Parent = row
-	end
+	local core = Instance.new("Frame")
+	core.Size = UDim2.new(0.28, 0, 0.28, 0)
+	core.AnchorPoint = Vector2.new(0.5, 0.5)
+	core.Position = UDim2.new(0.5, 0, 0.5, 0)
+	core.Rotation = 45
+	core.BackgroundColor3 = C.accent
+	core.BorderSizePixel = 0
+	core.Parent = wrap
+	UIFactory.addCorner(core, 2)
 
-	return row
-end
-
-function UIFactory.makeSectionTitle(parent, text, order)
-	local lbl = Instance.new("TextLabel")
-	lbl.LayoutOrder = order
-	lbl.Size = UDim2.new(1, 0, 0, 16)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = text
-	lbl.TextColor3 = C.muted
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 11
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = parent
-	return lbl
-end
-
-function UIFactory.makeSubtleBtn(parent, text, size, pos, textColor)
-	local b = Instance.new("TextButton")
-	b.Size = size
-	b.Position = pos
-	b.BackgroundColor3 = C.panel
-	b.BackgroundTransparency = 0.45
-	b.BorderSizePixel = 0
-	b.Text = text
-	b.TextColor3 = textColor or C.text
-	b.Font = Enum.Font.GothamMedium
-	b.TextSize = 10
-	b.Parent = parent
-	UIFactory.addCorner(b, 5)
-	return b
+	return wrap
 end
 
 function UIFactory.makeDraggable(handle, target)
@@ -1355,6 +1341,303 @@ function UIFactory.makeDraggable(handle, target)
 	end
 end
 
+function UIFactory.makeSidebarGroup(parent, text, order)
+	local lbl = Instance.new("TextLabel")
+	lbl.LayoutOrder = order
+	lbl.Size = UDim2.new(1, 0, 0, 20)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = C.muted
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = parent
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingTop = UDim.new(0, 4)
+	pad.Parent = lbl
+	return lbl
+end
+
+function UIFactory.makeSidebarTab(parent, key, iconGlyph, label, order, withDot)
+	local btn = Instance.new("TextButton")
+	btn.LayoutOrder = order
+	btn.Size = UDim2.new(1, 0, 0, 34)
+	btn.BackgroundColor3 = C.tabActive
+	btn.BackgroundTransparency = 1
+	btn.BorderSizePixel = 0
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.Parent = parent
+	UIFactory.addCorner(btn, 10)
+	local stroke = UIFactory.addStroke(btn, C.stroke, 1, 1)
+
+	local icon = Instance.new("TextLabel")
+	icon.Size = UDim2.new(0, 22, 1, 0)
+	icon.Position = UDim2.new(0, 10, 0, 0)
+	icon.BackgroundTransparency = 1
+	icon.Text = iconGlyph
+	icon.TextColor3 = C.muted
+	icon.Font = Enum.Font.GothamBold
+	icon.TextSize = 13
+	icon.Parent = btn
+
+	local textLbl = Instance.new("TextLabel")
+	textLbl.Size = UDim2.new(1, withDot and -50 or -36, 1, 0)
+	textLbl.Position = UDim2.new(0, 34, 0, 0)
+	textLbl.BackgroundTransparency = 1
+	textLbl.Text = label
+	textLbl.TextColor3 = C.muted
+	textLbl.Font = Enum.Font.GothamMedium
+	textLbl.TextSize = 12
+	textLbl.TextXAlignment = Enum.TextXAlignment.Left
+	textLbl.Parent = btn
+
+	local dot = nil
+	if withDot then
+		dot = Instance.new("Frame")
+		dot.Size = UDim2.new(0, 7, 0, 7)
+		dot.Position = UDim2.new(1, -16, 0.5, -3)
+		dot.BackgroundColor3 = C.dotGrey
+		dot.BorderSizePixel = 0
+		dot.Parent = btn
+		UIFactory.addCorner(dot, 7)
+	end
+
+	btn.MouseEnter:Connect(function()
+		if S.activeTab ~= key then
+			Util.tween(btn, 0.14, { BackgroundTransparency = 0.65 })
+		end
+	end)
+	btn.MouseLeave:Connect(function()
+		if S.activeTab ~= key then
+			Util.tween(btn, 0.14, { BackgroundTransparency = 1 })
+		end
+	end)
+
+	UI.tabButtons[key] = {
+		btn = btn,
+		icon = icon,
+		text = textLbl,
+		stroke = stroke,
+	}
+	return btn, dot
+end
+
+function UIFactory.makeContentSection(parent, text, order)
+	local lbl = Instance.new("TextLabel")
+	lbl.LayoutOrder = order
+	lbl.Size = UDim2.new(1, 0, 0, 20)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = C.muted
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = parent
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 4)
+	pad.PaddingTop = UDim.new(0, 4)
+	pad.Parent = lbl
+	return lbl
+end
+
+function UIFactory.makeHint(parent, text, order)
+	local lbl = Instance.new("TextLabel")
+	lbl.LayoutOrder = order
+	lbl.Size = UDim2.new(1, 0, 0, 0)
+	lbl.AutomaticSize = Enum.AutomaticSize.Y
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = C.muted
+	lbl.TextWrapped = true
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 10
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = parent
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 4)
+	pad.PaddingRight = UDim.new(0, 4)
+	pad.PaddingBottom = UDim.new(0, 2)
+	pad.Parent = lbl
+	return lbl
+end
+
+local function createBaseCard(parent, title, desc, order, clickable)
+	local h = desc and 52 or 40
+	local card = Instance.new(clickable and "TextButton" or "Frame")
+	card.LayoutOrder = order
+	card.Size = UDim2.new(1, 0, 0, h)
+	card.BackgroundColor3 = C.card
+	card.BackgroundTransparency = 0.12
+	card.BorderSizePixel = 0
+	if clickable then
+		card.Text = ""
+		card.AutoButtonColor = false
+	end
+	card.Parent = parent
+	UIFactory.addCorner(card, 10)
+	UIFactory.addStroke(card, C.stroke, 0.55, 1)
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(0.62, 0, 0, 18)
+	titleLbl.Position = desc and UDim2.new(0, 14, 0, 8) or UDim2.new(0, 14, 0.5, -9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = C.text
+	titleLbl.Font = Enum.Font.GothamMedium
+	titleLbl.TextSize = 12
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Parent = card
+
+	if desc then
+		local descLbl = Instance.new("TextLabel")
+		descLbl.Size = UDim2.new(0.64, 0, 0, 14)
+		descLbl.Position = UDim2.new(0, 14, 0, 28)
+		descLbl.BackgroundTransparency = 1
+		descLbl.Text = desc
+		descLbl.TextColor3 = C.muted
+		descLbl.Font = Enum.Font.Gotham
+		descLbl.TextSize = 10
+		descLbl.TextXAlignment = Enum.TextXAlignment.Left
+		descLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		descLbl.Parent = card
+	end
+
+	if clickable then
+		card.MouseEnter:Connect(function()
+			Util.tween(card, 0.12, { BackgroundColor3 = C.cardHover })
+		end)
+		card.MouseLeave:Connect(function()
+			Util.tween(card, 0.12, { BackgroundColor3 = C.card })
+		end)
+	end
+
+	return card, titleLbl
+end
+
+function UIFactory.makeToggleCard(parent, title, desc, order, onClick)
+	local card = createBaseCard(parent, title, desc, order, true)
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(0, 42, 0, 22)
+	track.Position = UDim2.new(1, -56, 0.5, -11)
+	track.BackgroundColor3 = C.toggleOff
+	track.BorderSizePixel = 0
+	track.Parent = card
+	UIFactory.addCorner(track, 22)
+	local trackStroke = UIFactory.addStroke(track, C.stroke, 0.35, 1)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.new(0, 16, 0, 16)
+	knob.Position = UDim2.new(0, 3, 0.5, -8)
+	knob.BackgroundColor3 = C.knobOff
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+	UIFactory.addCorner(knob, 16)
+
+	local function setState(on, instant)
+		local dur = instant and 0 or 0.18
+		if on then
+			Util.tween(track, dur, { BackgroundColor3 = C.accentBg })
+			Util.tween(trackStroke, dur, { Color = C.accent, Transparency = 0.15 })
+			Util.tween(knob, dur, { Position = UDim2.new(1, -19, 0.5, -8), BackgroundColor3 = C.accent })
+		else
+			Util.tween(track, dur, { BackgroundColor3 = C.toggleOff })
+			Util.tween(trackStroke, dur, { Color = C.stroke, Transparency = 0.35 })
+			Util.tween(knob, dur, { Position = UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = C.knobOff })
+		end
+	end
+
+	card.MouseButton1Click:Connect(onClick)
+	return { card = card, setState = setState }
+end
+
+function UIFactory.makeActionCard(parent, title, desc, badgeText, badgeColor, order, onClick)
+	local card = createBaseCard(parent, title, desc, order, true)
+
+	local badge = Instance.new("TextLabel")
+	badge.Size = UDim2.new(0, 118, 0, 24)
+	badge.Position = UDim2.new(1, -130, 0.5, -12)
+	badge.BackgroundTransparency = 1
+	badge.Text = badgeText or "Нажать ›"
+	badge.TextColor3 = badgeColor or C.muted
+	badge.Font = Enum.Font.GothamMedium
+	badge.TextSize = 11
+	badge.TextXAlignment = Enum.TextXAlignment.Right
+	badge.Parent = card
+
+	card.MouseButton1Click:Connect(onClick)
+	return {
+		card = card,
+		setBadge = function(txt, col)
+			if badge and badge.Parent then
+				badge.Text = txt
+				if col then badge.TextColor3 = col end
+			end
+		end,
+	}
+end
+
+function UIFactory.makeDualButtonRow(parent, leftText, leftColor, rightText, rightColor, order, onLeft, onRight)
+	local row = Instance.new("Frame")
+	row.LayoutOrder = order
+	row.Size = UDim2.new(1, 0, 0, 36)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+
+	local layout = Instance.new("UIListLayout")
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.Padding = UDim.new(0, 6)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = row
+
+	local function makeHalf(txt, accentCol, ord, cb)
+		local b = Instance.new("TextButton")
+		b.LayoutOrder = ord
+		b.Size = UDim2.new(0.5, -3, 1, 0)
+		b.BackgroundColor3 = C.card
+		b.BackgroundTransparency = 0.12
+		b.BorderSizePixel = 0
+		b.Text = txt
+		b.TextColor3 = accentCol or C.text
+		b.Font = Enum.Font.GothamMedium
+		b.TextSize = 12
+		b.AutoButtonColor = false
+		b.Parent = row
+		UIFactory.addCorner(b, 10)
+		UIFactory.addStroke(b, C.stroke, 0.55, 1)
+
+		b.MouseEnter:Connect(function() Util.tween(b, 0.12, { BackgroundColor3 = C.cardHover }) end)
+		b.MouseLeave:Connect(function() Util.tween(b, 0.12, { BackgroundColor3 = C.card }) end)
+		b.MouseButton1Click:Connect(cb)
+		return b
+	end
+
+	local b1 = makeHalf(leftText, leftColor, 1, onLeft)
+	local b2 = makeHalf(rightText, rightColor, 2, onRight)
+	return b1, b2
+end
+
+function UIFactory.makeSubtleBtn(parent, text, size, pos, textColor)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = pos
+	b.BackgroundColor3 = C.card
+	b.BackgroundTransparency = 0.35
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.TextColor3 = textColor or C.text
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 10
+	b.Parent = parent
+	UIFactory.addCorner(b, 6)
+	return b
+end
+
 --------------------------------------------------------------------
 -- СОЗДАНИЕ ИНТЕРФЕЙСА
 --------------------------------------------------------------------
@@ -1374,120 +1657,276 @@ pcall(function()
 	trackConn(UI.screenGui.Destroying, Physics.cleanupAll)
 end)
 
-local wasOpenBtnDragged
+local wasPillDragged
 local wasStormHudDragged
 do
-	local openBtn = UIFactory.makeButton(UI.screenGui, "Меню", UDim2.new(0, 76, 0, 30), UDim2.new(0, 20, 0.45, 0), C.bg)
-	openBtn.Visible = false
-	UIFactory.addStroke(openBtn, C.stroke)
-	wasOpenBtnDragged = UIFactory.makeDraggable(openBtn, openBtn)
-	UI.openBtn = openBtn
+	-- 1. Свёрнутая верхняя капсула (в стиле AXIOS "Tap to show")
+	local openPill = Instance.new("TextButton")
+	openPill.Size = UDim2.new(0, 186, 0, 42)
+	openPill.Position = UDim2.new(0.5, -93, 0, 12)
+	openPill.BackgroundColor3 = C.window
+	openPill.BackgroundTransparency = 0.08
+	openPill.BorderSizePixel = 0
+	openPill.Text = ""
+	openPill.AutoButtonColor = false
+	openPill.Visible = false
+	openPill.Parent = UI.screenGui
+	UIFactory.addCorner(openPill, 21)
+	UIFactory.addStroke(openPill, C.stroke, 0.35, 1)
+	wasPillDragged = UIFactory.makeDraggable(openPill, openPill)
+	UI.openPill = openPill
 
-	-- Плавающая кликабельная HUD-кнопка для быстрого Штурма CR
-	local stormHudBtn = UIFactory.makeButton(
-		UI.screenGui,
-		"Штурм CR [G]: ВЫКЛ",
-		UDim2.new(0, 178, 0, 30),
-		UDim2.new(0, 16, 1, -54),
-		C.bg
-	)
-	stormHudBtn.TextSize = 11
-	stormHudBtn.TextColor3 = C.muted
+	UIFactory.makeLogo(openPill, 22, UDim2.new(0, 14, 0.5, -11))
+
+	local pillTitle = Instance.new("TextLabel")
+	pillTitle.Size = UDim2.new(1, -60, 0, 16)
+	pillTitle.Position = UDim2.new(0, 44, 0, 6)
+	pillTitle.BackgroundTransparency = 1
+	pillTitle.Text = "NARAMATO"
+	pillTitle.TextColor3 = C.text
+	pillTitle.Font = Enum.Font.GothamBold
+	pillTitle.TextSize = 12
+	pillTitle.TextXAlignment = Enum.TextXAlignment.Left
+	pillTitle.Parent = openPill
+
+	local pillSub = Instance.new("TextLabel")
+	pillSub.Size = UDim2.new(1, -60, 0, 14)
+	pillSub.Position = UDim2.new(0, 44, 0, 22)
+	pillSub.BackgroundTransparency = 1
+	pillSub.Text = "Нажми, чтобы открыть"
+	pillSub.TextColor3 = C.muted
+	pillSub.Font = Enum.Font.Gotham
+	pillSub.TextSize = 10
+	pillSub.TextXAlignment = Enum.TextXAlignment.Left
+	pillSub.TextTruncate = Enum.TextTruncate.AtEnd
+	pillSub.Parent = openPill
+	UI.pillSub = pillSub
+
+	local pillPumpDot = Instance.new("Frame")
+	pillPumpDot.Size = UDim2.new(0, 7, 0, 7)
+	pillPumpDot.Position = UDim2.new(1, -18, 0.5, -3)
+	pillPumpDot.BackgroundColor3 = C.dotGrey
+	pillPumpDot.BorderSizePixel = 0
+	pillPumpDot.Parent = openPill
+	UIFactory.addCorner(pillPumpDot, 7)
+	UI.pillPumpDot = pillPumpDot
+
+	-- 2. Плавающая капсула «Штурм CR» для быстрого боя
+	local stormHudBtn = Instance.new("TextButton")
+	stormHudBtn.Size = UDim2.new(0, 174, 0, 32)
+	stormHudBtn.Position = UDim2.new(0, 16, 1, -54)
+	stormHudBtn.BackgroundColor3 = C.window
+	stormHudBtn.BackgroundTransparency = 0.1
+	stormHudBtn.BorderSizePixel = 0
+	stormHudBtn.Text = ""
+	stormHudBtn.AutoButtonColor = false
 	stormHudBtn.Visible = S.stormHudVisible
-	UIFactory.addStroke(stormHudBtn, C.stroke)
+	stormHudBtn.Parent = UI.screenGui
+	UIFactory.addCorner(stormHudBtn, 16)
+	UI.stormHudStroke = UIFactory.addStroke(stormHudBtn, C.stroke, 0.35, 1)
 	wasStormHudDragged = UIFactory.makeDraggable(stormHudBtn, stormHudBtn)
 	UI.stormHudBtn = stormHudBtn
 
+	local stormHudDot = Instance.new("Frame")
+	stormHudDot.Size = UDim2.new(0, 8, 0, 8)
+	stormHudDot.Position = UDim2.new(0, 12, 0.5, -4)
+	stormHudDot.BackgroundColor3 = C.dotGrey
+	stormHudDot.BorderSizePixel = 0
+	stormHudDot.Parent = stormHudBtn
+	UIFactory.addCorner(stormHudDot, 8)
+	UI.stormHudDot = stormHudDot
+
+	local stormHudLbl = Instance.new("TextLabel")
+	stormHudLbl.Size = UDim2.new(1, -32, 1, 0)
+	stormHudLbl.Position = UDim2.new(0, 26, 0, 0)
+	stormHudLbl.BackgroundTransparency = 1
+	stormHudLbl.Text = "Штурм CR [G]: ВЫКЛ"
+	stormHudLbl.TextColor3 = C.muted
+	stormHudLbl.Font = Enum.Font.GothamMedium
+	stormHudLbl.TextSize = 11
+	stormHudLbl.TextXAlignment = Enum.TextXAlignment.Left
+	stormHudLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	stormHudLbl.Parent = stormHudBtn
+	UI.stormHudLbl = stormHudLbl
+
+	-- 3. Главное окно (AXIOS Layout)
 	local mainFrame = Instance.new("Frame")
-	mainFrame.Size = UDim2.new(0, 312, 0, 0)
-	mainFrame.AutomaticSize = Enum.AutomaticSize.Y
-	mainFrame.Position = UDim2.new(0, 24, 0.20, 0)
-	mainFrame.BackgroundColor3 = C.bg
+	mainFrame.Size = UDim2.new(0, 536, 0, 354)
+	mainFrame.Position = UDim2.new(0.5, -268, 0.5, -177)
+	mainFrame.BackgroundColor3 = C.window
+	mainFrame.BackgroundTransparency = 0.08
 	mainFrame.BorderSizePixel = 0
 	mainFrame.Parent = UI.screenGui
-	UIFactory.addCorner(mainFrame, 10)
-	UIFactory.addStroke(mainFrame, C.stroke)
+	UIFactory.addCorner(mainFrame, 15)
+	UIFactory.addStroke(mainFrame, C.stroke, 0.35, 1)
 	UI.mainFrame = mainFrame
 
-	local mainLayout = Instance.new("UIListLayout")
-	mainLayout.Padding = UDim.new(0, 7)
-	mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	mainLayout.Parent = mainFrame
-
-	local mainPad = Instance.new("UIPadding")
-	mainPad.PaddingTop = UDim.new(0, 10)
-	mainPad.PaddingBottom = UDim.new(0, 10)
-	mainPad.PaddingLeft = UDim.new(0, 10)
-	mainPad.PaddingRight = UDim.new(0, 10)
-	mainPad.Parent = mainFrame
-
-	-- 1. Шапка главного окна
-	local header = UIFactory.makeRow(mainFrame, 24, 1)
+	-- Шапка (зона перетаскивания)
+	local header = Instance.new("Frame")
+	header.Size = UDim2.new(1, 0, 0, 54)
+	header.BackgroundTransparency = 1
 	header.Active = true
+	header.Parent = mainFrame
+	UIFactory.makeDraggable(header, mainFrame)
+
+	UIFactory.makeLogo(header, 24, UDim2.new(0, 18, 0.5, -12))
 
 	local titleLabel = Instance.new("TextLabel")
-	titleLabel.Size = UDim2.new(1, -28, 1, 0)
+	titleLabel.Size = UDim2.new(0, 220, 0, 18)
+	titleLabel.Position = UDim2.new(0, 50, 0, 10)
 	titleLabel.BackgroundTransparency = 1
-	titleLabel.Text = "Naramato Hub"
+	titleLabel.Text = "NARAMATO"
 	titleLabel.TextColor3 = C.text
 	titleLabel.Font = Enum.Font.GothamBold
 	titleLabel.TextSize = 14
 	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
 	titleLabel.Parent = header
 
-	local minBtn = UIFactory.makeButton(header, "-", UDim2.new(0, 24, 0, 24), UDim2.new(1, -24, 0, 0), C.panel)
-	UIFactory.addStroke(minBtn, C.stroke)
-	UIFactory.makeDraggable(header, mainFrame)
-	UI.minBtn = minBtn
-
-	-- 2. Статус + Стоп
-	local topStatusRow = UIFactory.makeRow(mainFrame, 28, 2, 6)
-
-	local statusBox = Instance.new("Frame")
-	statusBox.LayoutOrder = 1
-	statusBox.Size = UDim2.new(0.72, -3, 1, 0)
-	statusBox.BackgroundColor3 = C.panel
-	statusBox.BorderSizePixel = 0
-	statusBox.Parent = topStatusRow
-	UIFactory.addCorner(statusBox, 7)
-	UIFactory.addStroke(statusBox, C.stroke)
-
 	local statusLabel = Instance.new("TextLabel")
-	statusLabel.Size = UDim2.new(1, -12, 1, 0)
-	statusLabel.Position = UDim2.new(0, 6, 0, 0)
+	statusLabel.Size = UDim2.new(1, -210, 0, 15)
+	statusLabel.Position = UDim2.new(0, 50, 0, 29)
 	statusLabel.BackgroundTransparency = 1
-	statusLabel.Text = "Готов"
+	statusLabel.Text = "Готов к саботажу"
 	statusLabel.TextColor3 = C.muted
-	statusLabel.Font = Enum.Font.GothamMedium
+	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 11
 	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 	statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
-	statusLabel.Parent = statusBox
+	statusLabel.Parent = header
 	UI.statusLabel = statusLabel
 
-	UI.btnStop = UIFactory.makeButton(topStatusRow, "Стоп", UDim2.new(0.28, -3, 1, 0), nil, C.red, 2)
+	-- Кнопки справа в шапке: Стоп / Свернуть / Закрыть
+	local stopBtn = Instance.new("TextButton")
+	stopBtn.Size = UDim2.new(0, 56, 0, 24)
+	stopBtn.Position = UDim2.new(1, -132, 0.5, -12)
+	stopBtn.BackgroundColor3 = C.redBg
+	stopBtn.BorderSizePixel = 0
+	stopBtn.Text = "Стоп"
+	stopBtn.TextColor3 = C.red
+	stopBtn.Font = Enum.Font.GothamBold
+	stopBtn.TextSize = 11
+	stopBtn.Parent = header
+	UIFactory.addCorner(stopBtn, 7)
+	UIFactory.addStroke(stopBtn, C.red, 0.55, 1)
+	UI.btnStop = stopBtn
 
-	-- 3. Вкладки
-	local tabBar = UIFactory.makeRow(mainFrame, 28, 3, 4)
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.new(0, 26, 0, 26)
+	minBtn.Position = UDim2.new(1, -66, 0.5, -13)
+	minBtn.BackgroundTransparency = 1
+	minBtn.Text = "—"
+	minBtn.TextColor3 = C.muted
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.TextSize = 13
+	minBtn.Parent = header
+	UI.minBtn = minBtn
 
-	local function createTabPage(key, order)
-		local page = Instance.new("Frame")
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.new(0, 26, 0, 26)
+	closeBtn.Position = UDim2.new(1, -36, 0.5, -13)
+	closeBtn.BackgroundTransparency = 1
+	closeBtn.Text = "✕"
+	closeBtn.TextColor3 = C.muted
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 13
+	closeBtn.Parent = header
+	UI.closeBtn = closeBtn
+
+	-- Левый сайдбар
+	local sidebar = Instance.new("Frame")
+	sidebar.Size = UDim2.new(0, 158, 1, -64)
+	sidebar.Position = UDim2.new(0, 10, 0, 54)
+	sidebar.BackgroundTransparency = 1
+	sidebar.Parent = mainFrame
+
+	local navList = Instance.new("Frame")
+	navList.Size = UDim2.new(1, 0, 1, -44)
+	navList.BackgroundTransparency = 1
+	navList.Parent = sidebar
+
+	local navLayout = Instance.new("UIListLayout")
+	navLayout.Padding = UDim.new(0, 3)
+	navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	navLayout.Parent = navList
+
+	UIFactory.makeSidebarGroup(navList, "Саботаж", 1)
+	local tabStorm = UIFactory.makeSidebarTab(navList, "storm", "⚡", "Штурм CR", 2, false)
+	local tabPumps, pumpTabDot = UIFactory.makeSidebarTab(navList, "pumps", "◈", "Насосы", 3, true)
+	UI.pumpTabDot = pumpTabDot
+
+	UIFactory.makeSidebarGroup(navList, "Навигация", 4)
+	local tabPoints = UIFactory.makeSidebarTab(navList, "points", "⌖", "Телепорты", 5, false)
+
+	UIFactory.makeSidebarGroup(navList, "Система", 6)
+	local tabChat = UIFactory.makeSidebarTab(navList, "chat", "✉", "Чат и перевод", 7, false)
+
+	-- Блок профиля игрока внизу сайдбара (как в AXIOS)
+	local profileBox = Instance.new("Frame")
+	profileBox.Size = UDim2.new(1, -4, 0, 36)
+	profileBox.Position = UDim2.new(0, 2, 1, -38)
+	profileBox.BackgroundTransparency = 1
+	profileBox.Parent = sidebar
+
+	local avatarImg = Instance.new("ImageLabel")
+	avatarImg.Size = UDim2.new(0, 26, 0, 26)
+	avatarImg.Position = UDim2.new(0, 6, 0.5, -13)
+	avatarImg.BackgroundColor3 = C.card
+	avatarImg.BorderSizePixel = 0
+	avatarImg.Image = ""
+	avatarImg.Parent = profileBox
+	UIFactory.addCorner(avatarImg, 13)
+	UIFactory.addStroke(avatarImg, C.stroke, 0.4, 1)
+
+	local userLbl = Instance.new("TextLabel")
+	userLbl.Size = UDim2.new(1, -42, 1, 0)
+	userLbl.Position = UDim2.new(0, 38, 0, 0)
+	userLbl.BackgroundTransparency = 1
+	userLbl.Text = player.Name
+	userLbl.TextColor3 = C.text
+	userLbl.Font = Enum.Font.GothamMedium
+	userLbl.TextSize = 11
+	userLbl.TextXAlignment = Enum.TextXAlignment.Left
+	userLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	userLbl.Parent = profileBox
+
+	task.spawn(function()
+		local ok, thumb = pcall(function()
+			return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+		end)
+		if ok and thumb and avatarImg and avatarImg.Parent then
+			avatarImg.Image = thumb
+		end
+	end)
+
+	-- Правая контентная панель
+	local contentPanel = Instance.new("Frame")
+	contentPanel.Size = UDim2.new(1, -184, 1, -66)
+	contentPanel.Position = UDim2.new(0, 174, 0, 54)
+	contentPanel.BackgroundColor3 = C.panel
+	contentPanel.BackgroundTransparency = 0.14
+	contentPanel.BorderSizePixel = 0
+	contentPanel.Parent = mainFrame
+	UIFactory.addCorner(contentPanel, 12)
+	UIFactory.addStroke(contentPanel, C.stroke, 0.55, 1)
+
+	local function createScrollPage(key)
+		local page = Instance.new("ScrollingFrame")
 		page.Name = "Page_" .. key
-		page.LayoutOrder = order
-		page.Size = UDim2.new(1, 0, 0, 0)
-		page.AutomaticSize = Enum.AutomaticSize.Y
-		page.BackgroundColor3 = C.card
+		page.Size = UDim2.new(1, 0, 1, 0)
+		page.BackgroundTransparency = 1
 		page.BorderSizePixel = 0
+		page.CanvasSize = UDim2.new(0, 0, 0, 0)
+		page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		page.ScrollBarThickness = 3
+		page.ScrollBarImageColor3 = C.stroke
 		page.Visible = false
-		page.Parent = mainFrame
-		UIFactory.addCorner(page, 8)
-		UIFactory.addStroke(page, C.stroke)
+		page.Parent = contentPanel
 
 		local pad = Instance.new("UIPadding")
-		pad.PaddingTop = UDim.new(0, 8)
-		pad.PaddingBottom = UDim.new(0, 8)
-		pad.PaddingLeft = UDim.new(0, 8)
-		pad.PaddingRight = UDim.new(0, 8)
+		pad.PaddingTop = UDim.new(0, 10)
+		pad.PaddingBottom = UDim.new(0, 10)
+		pad.PaddingLeft = UDim.new(0, 10)
+		pad.PaddingRight = UDim.new(0, 12)
 		pad.Parent = page
 
 		local layout = Instance.new("UIListLayout")
@@ -1499,202 +1938,347 @@ do
 		return page
 	end
 
-	local TAB_DEFS = {
-		{key = "sabotage", label = "Саботаж"},
-		{key = "points",   label = "Точки"},
-		{key = "chat",     label = "Чат"},
-	}
+	local pageStorm  = createScrollPage("storm")
+	local pagePumps  = createScrollPage("pumps")
+	local pagePoints = createScrollPage("points")
+	local pageChat   = createScrollPage("chat")
 
-	local tabWidthScale = 1 / #TAB_DEFS
-	for i, def in ipairs(TAB_DEFS) do
-		local wOff = (i == #TAB_DEFS) and -2 or -3
-		local btn = UIFactory.makeButton(tabBar, def.label, UDim2.new(tabWidthScale, wOff, 1, 0), nil, C.tabIdle, i)
-		btn.TextSize = 11
-		UIFactory.addStroke(btn, C.stroke)
-		UI.tabButtons[def.key] = btn
-	end
+	-- ВКЛАДКА 1: ШТУРМ CR
+	UI.toggles.crStorm = UIFactory.makeToggleCard(
+		pageStorm,
+		"Штурм CR [Клавиша G]",
+		"Авто-подъём стержней, сброс воды x5 и клапаны в радиусе",
+		1,
+		function() UI.toggleCrStorm() end
+	)
+	UI.toggles.stormHud = UIFactory.makeToggleCard(
+		pageStorm,
+		"Плавающая кнопка на экране",
+		"Удобно включать Штурм CR тапом при свёрнутом меню",
+		2,
+		function()
+			S.stormHudVisible = not S.stormHudVisible
+			UI.syncControlAutoUI()
+		end
+	)
+	UI.resetValvesCard = UIFactory.makeActionCard(
+		pageStorm,
+		"Клапаны охлаждения и воды",
+		"Срабатывают по 1 разу за штурм, чтобы не открыть обратно",
+		"Сбросить (0/2)",
+		C.muted,
+		3,
+		function()
+			Controls.resetStormValves()
+			UI.setStatus("Клапаны сброшены — сработают снова", C.ok)
+		end
+	)
 
-	local sabotagePad = Instance.new("UIPadding")
-	sabotagePad.PaddingLeft = UDim.new(0, 9)
-	sabotagePad.Parent = UI.tabButtons["sabotage"]
+	UIFactory.makeContentSection(pageStorm, "Ручной перегрев (рядом с пультом)", 4)
 
-	local pumpTabDot = Instance.new("Frame")
-	pumpTabDot.Size = UDim2.new(0, 6, 0, 6)
-	pumpTabDot.Position = UDim2.new(0, -5, 0.5, -3)
-	pumpTabDot.BackgroundColor3 = C.dotGrey
-	pumpTabDot.BorderSizePixel = 0
-	pumpTabDot.Parent = UI.tabButtons["sabotage"]
-	UIFactory.addCorner(pumpTabDot, 6)
-	UI.pumpTabDot = pumpTabDot
+	UIFactory.makeDualButtonRow(
+		pageStorm,
+		"Стержни + (Нагрев)", C.orange,
+		"Стержни - (Охл.)", C.blue,
+		5,
+		function() Controls.triggerRods("RAISE", false) end,
+		function() Controls.triggerRods("LOWER", false) end
+	)
+	UI.toggles.autoRods = UIFactory.makeToggleCard(
+		pageStorm,
+		"Авто-подъём стержней",
+		"Непрерывно тянет стержни вверх в радиусе 8м",
+		6,
+		function()
+			S.autoRodsRaise = not S.autoRodsRaise
+			UI.syncControlAutoUI()
+			UI.setStatus(S.autoRodsRaise and "Авто-подъём стержней ВКЛ" or "Авто-подъём стержней ВЫКЛ", S.autoRodsRaise and C.ok or C.muted)
+		end
+	)
+	UIFactory.makeActionCard(
+		pageStorm,
+		"Сбросить подачу воды",
+		"Моментально шлёт пачку из 5 кликов на оба насоса",
+		"Вода -- (x5)",
+		C.red,
+		7,
+		function() Controls.burstFeedwaterDec(SETTINGS.FEED_BURST_COUNT, false) end
+	)
+	UI.toggles.autoFeed = UIFactory.makeToggleCard(
+		pageStorm,
+		"Авто-сброс воды (--)",
+		"Спамит уменьшение воды в радиусе 10м",
+		8,
+		function()
+			S.autoFeedDec = not S.autoFeedDec
+			UI.syncControlAutoUI()
+			UI.setStatus(S.autoFeedDec and "Авто-сброс воды ВКЛ" or "Авто-сброс воды ВЫКЛ", S.autoFeedDec and C.ok or C.muted)
+		end
+	)
+	UIFactory.makeDualButtonRow(
+		pageStorm,
+		"Клапан охлаждения", C.text,
+		"Клапан воды", C.text,
+		9,
+		Controls.toggleCoolantValve,
+		Controls.toggleFeedwaterValve
+	)
 
-	local pageSabotage = createTabPage("sabotage", 4)
-	local pagePoints   = createTabPage("points", 5)
-	local pageChat     = createTabPage("chat", 6)
+	-- ВКЛАДКА 2: НАСОСЫ И СКРЫТНОСТЬ
+	UI.killPumpsCard = UIFactory.makeActionCard(
+		pagePumps,
+		"Вырубить насосы охлаждения",
+		"CoolantAlpha / CoolantBeta в выбранном радиусе",
+		"Нет данных",
+		C.muted,
+		1,
+		function()
+			local count, knownTotal, onTotal, _, offTotal, unknownTotal = Pump.processPumps(true)
+			if count > 0 then
+				UI.setStatus("Выключено насосов: " .. tostring(count), C.ok)
+				task.delay(0.75, function()
+					if S.isAlive then pcall(Pump.processPumps, false) end
+				end)
+			elseif knownTotal == 0 then
+				UI.setStatus("Насосы не прогружены", C.warn)
+			elseif onTotal > 0 then
+				UI.setStatus("Насосы дальше " .. tostring(Util.getActiveRange()) .. "м", C.warn)
+			elseif unknownTotal > 0 then
+				UI.setStatus("Насосов: " .. tostring(unknownTotal) .. ", цвет неясен", C.warn)
+			elseif offTotal > 0 then
+				UI.setStatus("Все насосы уже выключены", C.muted)
+			else
+				UI.setStatus("Нет активных насосов в радиусе", C.warn)
+			end
+		end
+	)
+	UI.toggles.autoPumps = UIFactory.makeToggleCard(
+		pagePumps,
+		"Авто-сброс насосов",
+		"Автоматически выключает, как только индикатор стал зелёным",
+		2,
+		function()
+			S.autoPumpSabotage = not S.autoPumpSabotage
+			UI.syncControlAutoUI()
+			UI.setStatus(S.autoPumpSabotage and "Авто-сброс насосов ВКЛ" or "Авто-сброс насосов ВЫКЛ", S.autoPumpSabotage and C.ok or C.muted)
+			if S.autoPumpSabotage then
+				task.spawn(Pump.processPumps, true)
+			end
+		end
+	)
+	UI.rangeCard = UIFactory.makeActionCard(
+		pagePumps,
+		"Дистанция насосов",
+		"Нажми для переключения радиуса срабатывания",
+		"20м ⌄",
+		C.text,
+		3,
+		function()
+			S.rangeModeIndex = Util.nextCycleIndex(S.rangeModeIndex, RANGE_MODES)
+			local r = Util.getActiveRange()
+			UI.rangeCard.setBadge(tostring(r) .. "м ⌄", C.text)
+			UI.setStatus("Дистанция насосов: " .. tostring(r) .. "м", C.text)
+			pcall(Pump.processPumps, false)
+		end
+	)
 
-	-- ОТДЕЛ 1: САБОТАЖ (БЫСТРЫЙ ПЕРЕГРЕВ)
-	UIFactory.makeSectionTitle(pageSabotage, "Штурм CR (авто-перегрев на бегу):", 1)
+	UIFactory.makeContentSection(pagePumps, "Позиция и скрытность", 4)
 
-	UI.btnCrStorm = UIFactory.makeButton(pageSabotage, "Штурм CR [G]: ВЫКЛ", UDim2.new(1, 0, 0, 32), nil, C.orange, 2)
+	UI.toggles.underFloor = UIFactory.makeToggleCard(
+		pagePumps,
+		"Уйти под пол (-4.5м)",
+		"Скрывает персонажа и авто под полом с ноуклипом",
+		5,
+		Tasks.toggleUnderFloor
+	)
+	UIFactory.makeActionCard(
+		pagePumps,
+		"Телепорт к насосам",
+		"Перемещает прямо к консоли охлаждения",
+		"ТП ›",
+		C.accent,
+		6,
+		function() Tasks.startQuickTP(Pump.findPumpConsolePosition(), "Насосы") end
+	)
 
-	local stormOptRow = UIFactory.makeRow(pageSabotage, 26, 3, 4)
-	UI.btnStormHudToggle = UIFactory.makeButton(stormOptRow, "HUD-кнопка: ВКЛ", UDim2.new(0.50, -2, 1, 0), nil, C.panel, 1)
-	UI.btnStormHudToggle.TextSize = 10
-	UIFactory.addStroke(UI.btnStormHudToggle, C.stroke)
+	-- ВКЛАДКА 3: ТЕЛЕПОРТЫ
+	UIFactory.makeContentSection(pagePoints, "Объекты комплекса", 1)
 
-	UI.btnResetValves = UIFactory.makeButton(stormOptRow, "Сброс клап. (0/2)", UDim2.new(0.50, -2, 1, 0), nil, C.panel, 2)
-	UI.btnResetValves.TextSize = 10
-	UIFactory.addStroke(UI.btnResetValves, C.stroke)
+	UIFactory.makeDualButtonRow(
+		pagePoints,
+		"Пульт (CR)", C.accent,
+		"Зал генераторов", C.accent,
+		2,
+		function() Tasks.startQuickTP(POINTS.CONTROL_ROOM, "Пульт (CR)") end,
+		function() Tasks.startQuickTP(POINTS.GEN_HALL, "Зал генер.") end
+	)
+	UIFactory.makeDualButtonRow(
+		pagePoints,
+		"Генератор", C.text,
+		"Коммуникация", C.text,
+		3,
+		function() Tasks.startQuickTP(POINTS.GEN, "Генератор") end,
+		function() Tasks.startQuickTP(POINTS.COMM, "Коммуникация") end
+	)
+	UIFactory.makeDualButtonRow(
+		pagePoints,
+		"Внешний люк", C.text,
+		"Внутренний", C.text,
+		4,
+		function() Tasks.startQuickTP(POINTS.OUTER_HATCH, "Внешний люк") end,
+		function() Tasks.startQuickTP(POINTS.INNER, "Внутренний") end
+	)
 
-	local crStormInfo = Instance.new("TextLabel")
-	crStormInfo.LayoutOrder = 4
-	crStormInfo.Size = UDim2.new(1, 0, 0, 24)
-	crStormInfo.BackgroundTransparency = 1
-	crStormInfo.Text = "В радиусе CR сам жмёт: стержни +, воду -- (x5) и клапаны (1 раз)."
-	crStormInfo.TextColor3 = C.muted
-	crStormInfo.TextWrapped = true
-	crStormInfo.Font = Enum.Font.Gotham
-	crStormInfo.TextSize = 10
-	crStormInfo.TextXAlignment = Enum.TextXAlignment.Left
-	crStormInfo.Parent = pageSabotage
-	UI.crStormInfo = crStormInfo
+	UIFactory.makeContentSection(pagePoints, "Точки рейда", 5)
 
-	UIFactory.makeSectionTitle(pageSabotage, "Насосы охлаждения и скрытая позиция:", 5)
+	local raidRow = Instance.new("Frame")
+	raidRow.LayoutOrder = 6
+	raidRow.Size = UDim2.new(1, 0, 0, 34)
+	raidRow.BackgroundTransparency = 1
+	raidRow.Parent = pagePoints
 
-	local pumpRow1 = UIFactory.makeRow(pageSabotage, 28, 6, 4)
+	local raidLayout = Instance.new("UIListLayout")
+	raidLayout.FillDirection = Enum.FillDirection.Horizontal
+	raidLayout.Padding = UDim.new(0, 6)
+	raidLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	raidLayout.Parent = raidRow
 
-	local pumpDotWrap = Instance.new("Frame")
-	pumpDotWrap.LayoutOrder = 1
-	pumpDotWrap.Size = UDim2.new(0, 26, 1, 0)
-	pumpDotWrap.BackgroundColor3 = C.panel
-	pumpDotWrap.BorderSizePixel = 0
-	pumpDotWrap.Parent = pumpRow1
-	UIFactory.addCorner(pumpDotWrap, 7)
-	UIFactory.addStroke(pumpDotWrap, C.stroke)
-
-	local pumpDot = Instance.new("Frame")
-	pumpDot.Size = UDim2.new(0, 12, 0, 12)
-	pumpDot.Position = UDim2.new(0.5, -6, 0.5, -6)
-	pumpDot.BackgroundColor3 = C.dotGrey
-	pumpDot.BorderSizePixel = 0
-	pumpDot.Parent = pumpDotWrap
-	UIFactory.addCorner(pumpDot, 12)
-	UI.pumpDot = pumpDot
-
-	UI.btnKillPumps = UIFactory.makeButton(pumpRow1, "Вырубить", UDim2.new(0.54, -17, 1, 0), nil, C.red, 2)
-	UI.btnAutoPumps = UIFactory.makeButton(pumpRow1, "Авто: ВЫКЛ", UDim2.new(0.46, -17, 1, 0), nil, C.panel, 3)
-	UIFactory.addStroke(UI.btnAutoPumps, C.stroke)
-
-	local pumpRow2 = UIFactory.makeRow(pageSabotage, 28, 7, 4)
-	UI.btnTpPumps = UIFactory.makeButton(pumpRow2, "ТП к насосам", UDim2.new(0.48, -2, 1, 0), nil, C.purple, 1)
-	UI.btnUnderFloor = UIFactory.makeButton(pumpRow2, "Под пол (-4.5)", UDim2.new(0.52, -2, 1, 0), nil, C.teal, 2)
-
-	UI.btnSabotageRange = UIFactory.makeButton(pageSabotage, "Дист. насосов: 20м", UDim2.new(1, 0, 0, 24), nil, C.panel, 8)
-	UI.btnSabotageRange.TextSize = 11
-	UIFactory.addStroke(UI.btnSabotageRange, C.stroke)
-
-	UIFactory.makeSectionTitle(pageSabotage, "Ручной перегрев в CR (вблизи пульта):", 9)
-
-	local rRods = UIFactory.makeRow(pageSabotage, 26, 10, 4)
-	UI.btnRodsRaise = UIFactory.makeButton(rRods, "Стержни +", UDim2.new(0.38, -3, 1, 0), nil, C.orange, 1)
-	UI.btnRodsRaise.TextSize = 11
-	UI.btnAutoRodsRaise = UIFactory.makeButton(rRods, "Авто +", UDim2.new(0.28, -3, 1, 0), nil, C.panel, 2)
-	UI.btnAutoRodsRaise.TextSize = 10
-	UIFactory.addStroke(UI.btnAutoRodsRaise, C.stroke)
-	UI.btnRodsLower = UIFactory.makeButton(rRods, "Стержни -", UDim2.new(0.34, -2, 1, 0), nil, C.blue, 3)
-	UI.btnRodsLower.TextSize = 11
-
-	local rFeed = UIFactory.makeRow(pageSabotage, 26, 11, 4)
-	UI.btnFeedDec = UIFactory.makeButton(rFeed, "Вода -- (x5)", UDim2.new(0.60, -2, 1, 0), nil, C.red, 1)
-	UI.btnFeedDec.TextSize = 11
-	UI.btnAutoFeedDec = UIFactory.makeButton(rFeed, "Авто --", UDim2.new(0.40, -2, 1, 0), nil, C.panel, 2)
-	UI.btnAutoFeedDec.TextSize = 10
-	UIFactory.addStroke(UI.btnAutoFeedDec, C.stroke)
-
-	local rValves = UIFactory.makeRow(pageSabotage, 26, 12, 4)
-	UI.btnCoolantValve = UIFactory.makeButton(rValves, "Клапан охл.", UDim2.new(0.5, -2, 1, 0), nil, C.teal, 1)
-	UI.btnCoolantValve.TextSize = 11
-	UI.btnFeedwaterValve = UIFactory.makeButton(rValves, "Клапан воды", UDim2.new(0.5, -2, 1, 0), nil, C.teal, 2)
-	UI.btnFeedwaterValve.TextSize = 11
-
-	-- ОТДЕЛ 2: ТОЧКИ И ТЕЛЕПОРТЫ
-	UIFactory.makeSectionTitle(pagePoints, "Объекты комплекса:", 1)
-
-	local rowObj1 = UIFactory.makeRow(pagePoints, 28, 2, 4)
-	UI.btnGen = UIFactory.makeButton(rowObj1, "Генератор", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 1)
-	UI.btnComm = UIFactory.makeButton(rowObj1, "Коммуникация", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 2)
-
-	local rowObj2 = UIFactory.makeRow(pagePoints, 28, 3, 4)
-	UI.btnOuterHatch = UIFactory.makeButton(rowObj2, "Внешний люк", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 1)
-	UI.btnInner = UIFactory.makeButton(rowObj2, "Внутренний", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 2)
-
-	local rowObj3 = UIFactory.makeRow(pagePoints, 28, 4, 4)
-	UI.btnCtrlRoom = UIFactory.makeButton(rowObj3, "Пульт (CR)", UDim2.new(0.5, -2, 1, 0), nil, C.blue, 1)
-	UI.btnGenHall = UIFactory.makeButton(rowObj3, "Зал генер.", UDim2.new(0.5, -2, 1, 0), nil, C.blue, 2)
-
-	UIFactory.makeSectionTitle(pagePoints, "Точки рейда:", 5)
-
-	local rowRaid = UIFactory.makeRow(pagePoints, 28, 6, 4)
 	for i, pt in ipairs(RAID_POINTS) do
-		local w = 1 / #RAID_POINTS
-		local b = UIFactory.makeButton(rowRaid, pt.name, UDim2.new(w, -3, 1, 0), nil, C.orange, i)
+		local b = Instance.new("TextButton")
+		b.LayoutOrder = i
+		b.Size = UDim2.new(1 / #RAID_POINTS, -4, 1, 0)
+		b.BackgroundColor3 = C.card
+		b.BackgroundTransparency = 0.12
+		b.BorderSizePixel = 0
+		b.Text = pt.name
+		b.TextColor3 = C.orange
+		b.Font = Enum.Font.GothamMedium
 		b.TextSize = 11
-		b.MouseButton1Click:Connect(function()
-			Tasks.startQuickTP(pt.pos, pt.name)
-		end)
+		b.AutoButtonColor = false
+		b.Parent = raidRow
+		UIFactory.addCorner(b, 9)
+		UIFactory.addStroke(b, C.stroke, 0.55, 1)
+		b.MouseEnter:Connect(function() Util.tween(b, 0.12, { BackgroundColor3 = C.cardHover }) end)
+		b.MouseLeave:Connect(function() Util.tween(b, 0.12, { BackgroundColor3 = C.card }) end)
+		b.MouseButton1Click:Connect(function() Tasks.startQuickTP(pt.pos, pt.name) end)
 	end
 
-	UIFactory.makeSectionTitle(pagePoints, "Своя позиция и высота:", 7)
+	UIFactory.makeContentSection(pagePoints, "Своя точка и параметры ТП", 7)
 
-	local rowCustom = UIFactory.makeRow(pagePoints, 28, 8, 4)
-	UI.btnSavePoint = UIFactory.makeButton(rowCustom, "Задать точку", UDim2.new(0.5, -2, 1, 0), nil, C.teal, 1)
-	UI.btnCustomTP = UIFactory.makeButton(rowCustom, "Своя точка", UDim2.new(0.5, -2, 1, 0), nil, C.purple, 2)
+	UIFactory.makeDualButtonRow(
+		pagePoints,
+		"Задать точку", C.accent,
+		"ТП на свою точку", C.text,
+		8,
+		function()
+			local char = player.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if not hrp then
+				UI.setStatus("Персонаж не найден", C.warn)
+				return
+			end
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			local anchorCF = Physics.getAnchorCFrame(hum, hrp)
+			S.customPoint = anchorCF and anchorCF.Position or hrp.Position
+			local fmt = string.format("Vector3.new(%.2f, %.2f, %.2f)", S.customPoint.X, S.customPoint.Y, S.customPoint.Z)
+			print("[Naramato Safe Point] " .. fmt)
+			if type(setclipboard) == "function" then
+				pcall(setclipboard, fmt)
+				UI.setStatus("Точка сохранена и скопирована", C.ok)
+			else
+				UI.setStatus("Точка сохранена (см. F9)", C.ok)
+			end
+		end,
+		function()
+			if not S.customPoint then
+				UI.setStatus("Сначала нажми «Задать точку»", C.warn)
+				return
+			end
+			Tasks.startQuickTP(S.customPoint, "Своя точка")
+		end
+	)
+	UI.heightCard = UIFactory.makeActionCard(
+		pagePoints,
+		"Дополнительная высота ТП",
+		"Смещение вверх при телепорте",
+		"+0 ⌄",
+		C.text,
+		9,
+		function()
+			S.extraHeightIndex = Util.nextCycleIndex(S.extraHeightIndex, EXTRA_HEIGHT_MODES)
+			UI.heightCard.setBadge("+" .. tostring(EXTRA_HEIGHT_MODES[S.extraHeightIndex]) .. " ⌄", C.text)
+		end
+	)
+	UIFactory.makeActionCard(
+		pagePoints,
+		"Вернуться назад",
+		"Телепорт на предыдущую позицию",
+		"Назад ›",
+		C.blue,
+		10,
+		function()
+			if not S.previousPosition then
+				UI.setStatus("Предыдущей точки ещё нет", C.warn)
+				return
+			end
+			Tasks.startQuickTP(S.previousPosition, "Назад")
+		end
+	)
 
-	local rowHeightBack = UIFactory.makeRow(pagePoints, 26, 9, 4)
-	UI.btnHeight = UIFactory.makeButton(rowHeightBack, "Доп. высота ТП: +0", UDim2.new(0.65, -2, 1, 0), nil, C.panel, 1)
-	UIFactory.addStroke(UI.btnHeight, C.stroke)
-	UI.btnBackTP = UIFactory.makeButton(rowHeightBack, "Назад", UDim2.new(0.35, -2, 1, 0), nil, C.blue, 2)
+	-- ВКЛАДКА 4: ЧАТ И ПЕРЕВОДЧИК
+	UI.toggles.chatWindow = UIFactory.makeToggleCard(
+		pageChat,
+		"Окно чат-лога",
+		"Плавающее окно с историей и отправкой RU → EN",
+		1,
+		function() Chat.setChatVisible(not UI.chatFrame.Visible) end
+	)
+	UI.toggles.translate = UIFactory.makeToggleCard(
+		pageChat,
+		"Авто-перевод на русский",
+		"Переводит входящие сообщения игроков в чат-логе",
+		2,
+		function() Chat.toggleTranslate() end
+	)
+	UI.alphaCard = UIFactory.makeActionCard(
+		pageChat,
+		"Прозрачность окна чата",
+		"Переключение плотности фона чат-лога",
+		"Средняя ⌄",
+		C.text,
+		3,
+		function() Chat.cycleChatAlpha() end
+	)
+	UIFactory.makeActionCard(
+		pageChat,
+		"Очистить историю чата",
+		"Удаляет все накопленные сообщения из окна",
+		"Очистить",
+		C.red,
+		4,
+		function()
+			Chat.clearChatHistory()
+			UI.setStatus("История чата очищена", C.muted)
+		end
+	)
+	UIFactory.makeHint(pageChat, "Внизу окна чат-лога есть поле ввода: пиши по-русски и жми Enter — скрипт переведёт на английский и отправит в чат.", 5)
 
-	-- ОТДЕЛ 3: ЧАТ И ПЕРЕВОДЧИК
-	UIFactory.makeSectionTitle(pageChat, "Управление окном чат-лога:", 1)
-
-	UI.btnChatToggle = UIFactory.makeButton(pageChat, "Открыть окно чата", UDim2.new(1, 0, 0, 30), nil, C.teal, 2)
-
-	local chatOptRow = UIFactory.makeRow(pageChat, 28, 3, 4)
-	UI.btnChatTabTrans = UIFactory.makeButton(chatOptRow, "Перевод RU: ВКЛ", UDim2.new(0.55, -2, 1, 0), nil, C.green, 1)
-	UI.btnChatTabAlpha = UIFactory.makeButton(chatOptRow, "Прозрачность", UDim2.new(0.45, -2, 1, 0), nil, C.panel, 2)
-	UIFactory.addStroke(UI.btnChatTabAlpha, C.stroke)
-
-	UI.btnChatTabClear = UIFactory.makeButton(pageChat, "Очистить историю сообщений", UDim2.new(1, 0, 0, 26), nil, C.panel, 4)
-	UIFactory.addStroke(UI.btnChatTabClear, C.stroke)
-
-	local chatHintLbl = Instance.new("TextLabel")
-	chatHintLbl.LayoutOrder = 5
-	chatHintLbl.Size = UDim2.new(1, 0, 0, 28)
-	chatHintLbl.BackgroundTransparency = 1
-	chatHintLbl.Text = "Внизу окна чата есть строка: пиши по-русски и жми Enter для отправки на EN."
-	chatHintLbl.TextColor3 = C.muted
-	chatHintLbl.TextWrapped = true
-	chatHintLbl.Font = Enum.Font.Gotham
-	chatHintLbl.TextSize = 10
-	chatHintLbl.TextXAlignment = Enum.TextXAlignment.Left
-	chatHintLbl.Parent = pageChat
-
-	-- ПЛАВАЮЩЕЕ ОКНО ЧАТ-ЛОГА
+	-- 4. ПЛАВАЮЩЕЕ ОКНО ЧАТ-ЛОГА (В ОБЩЕМ СТИЛЕ)
 	local chatFrame = Instance.new("Frame")
-	chatFrame.Size = UDim2.new(0, 325, 0, 195)
-	chatFrame.Position = UDim2.new(0, 344, 0.20, 0)
-	chatFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+	chatFrame.Size = UDim2.new(0, 336, 0, 206)
+	chatFrame.Position = UDim2.new(0, 20, 0.22, 0)
+	chatFrame.BackgroundColor3 = C.window
 	chatFrame.BackgroundTransparency = ALPHA_MODES[S.alphaIndex]
 	chatFrame.BorderSizePixel = 0
 	chatFrame.Visible = false
 	chatFrame.Parent = UI.screenGui
-	UIFactory.addCorner(chatFrame, 8)
-	UI.chatFrameStroke = UIFactory.addStroke(chatFrame, C.stroke, 0.6)
+	UIFactory.addCorner(chatFrame, 12)
+	UI.chatFrameStroke = UIFactory.addStroke(chatFrame, C.stroke, 0.45, 1)
 	UI.chatFrame = chatFrame
 
 	local chatHeader = Instance.new("Frame")
-	chatHeader.Size = UDim2.new(1, -12, 0, 22)
-	chatHeader.Position = UDim2.new(0, 6, 0, 4)
+	chatHeader.Size = UDim2.new(1, -16, 0, 26)
+	chatHeader.Position = UDim2.new(0, 8, 0, 4)
 	chatHeader.BackgroundTransparency = 1
 	chatHeader.Active = true
 	chatHeader.Parent = chatFrame
@@ -1703,55 +2287,54 @@ do
 	chatTitle.Size = UDim2.new(1, -174, 1, 0)
 	chatTitle.BackgroundTransparency = 1
 	chatTitle.Text = "Чат-лог"
-	chatTitle.TextColor3 = C.muted
-	chatTitle.TextStrokeTransparency = 0.6
+	chatTitle.TextColor3 = C.text
 	chatTitle.Font = Enum.Font.GothamBold
 	chatTitle.TextSize = 11
 	chatTitle.TextXAlignment = Enum.TextXAlignment.Left
 	chatTitle.Parent = chatHeader
 
-	UI.chatTransBtn = UIFactory.makeSubtleBtn(chatHeader, "RU:ВКЛ", UDim2.new(0, 50, 0, 20), UDim2.new(1, -169, 0, 1), C.ok)
-	UI.chatAlphaBtn = UIFactory.makeSubtleBtn(chatHeader, "Прозр.", UDim2.new(0, 46, 0, 20), UDim2.new(1, -116, 0, 1), C.text)
-	UI.chatClearBtn = UIFactory.makeSubtleBtn(chatHeader, "Очист.", UDim2.new(0, 44, 0, 20), UDim2.new(1, -67, 0, 1), C.muted)
-	UI.chatCloseBtn = UIFactory.makeSubtleBtn(chatHeader, "X", UDim2.new(0, 20, 0, 20), UDim2.new(1, -20, 0, 1), C.muted)
+	UI.chatTransBtn = UIFactory.makeSubtleBtn(chatHeader, "RU:ВКЛ", UDim2.new(0, 50, 0, 20), UDim2.new(1, -169, 0, 3), C.ok)
+	UI.chatAlphaBtn = UIFactory.makeSubtleBtn(chatHeader, "Прозр.", UDim2.new(0, 46, 0, 20), UDim2.new(1, -116, 0, 3), C.text)
+	UI.chatClearBtn = UIFactory.makeSubtleBtn(chatHeader, "Очист.", UDim2.new(0, 44, 0, 20), UDim2.new(1, -67, 0, 3), C.muted)
+	UI.chatCloseBtn = UIFactory.makeSubtleBtn(chatHeader, "✕", UDim2.new(0, 20, 0, 20), UDim2.new(1, -20, 0, 3), C.muted)
 	UIFactory.makeDraggable(chatHeader, chatFrame)
 
 	local chatScroll = Instance.new("ScrollingFrame")
-	chatScroll.Size = UDim2.new(1, -12, 1, -61)
-	chatScroll.Position = UDim2.new(0, 6, 0, 29)
-	chatScroll.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
-	chatScroll.BackgroundTransparency = 0.72
+	chatScroll.Size = UDim2.new(1, -16, 1, -68)
+	chatScroll.Position = UDim2.new(0, 8, 0, 32)
+	chatScroll.BackgroundColor3 = C.panel
+	chatScroll.BackgroundTransparency = 0.52
 	chatScroll.BorderSizePixel = 0
 	chatScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	chatScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	chatScroll.ScrollBarThickness = 3
-	chatScroll.ScrollBarImageTransparency = 0.45
+	chatScroll.ScrollBarImageColor3 = C.stroke
 	chatScroll.Parent = chatFrame
-	UIFactory.addCorner(chatScroll, 6)
+	UIFactory.addCorner(chatScroll, 8)
 	UI.chatScroll = chatScroll
 
 	local chatScrollPad = Instance.new("UIPadding")
-	chatScrollPad.PaddingTop = UDim.new(0, 4)
-	chatScrollPad.PaddingBottom = UDim.new(0, 4)
-	chatScrollPad.PaddingLeft = UDim.new(0, 6)
-	chatScrollPad.PaddingRight = UDim.new(0, 6)
+	chatScrollPad.PaddingTop = UDim.new(0, 5)
+	chatScrollPad.PaddingBottom = UDim.new(0, 5)
+	chatScrollPad.PaddingLeft = UDim.new(0, 7)
+	chatScrollPad.PaddingRight = UDim.new(0, 7)
 	chatScrollPad.Parent = chatScroll
 
 	local chatScrollLayout = Instance.new("UIListLayout")
-	chatScrollLayout.Padding = UDim.new(0, 2)
+	chatScrollLayout.Padding = UDim.new(0, 3)
 	chatScrollLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	chatScrollLayout.Parent = chatScroll
 
 	local inputRow = Instance.new("Frame")
-	inputRow.Size = UDim2.new(1, -12, 0, 24)
-	inputRow.Position = UDim2.new(0, 6, 1, -28)
+	inputRow.Size = UDim2.new(1, -16, 0, 26)
+	inputRow.Position = UDim2.new(0, 8, 1, -32)
 	inputRow.BackgroundTransparency = 1
 	inputRow.Parent = chatFrame
 
 	local ruInputBox = Instance.new("TextBox")
-	ruInputBox.Size = UDim2.new(1, -46, 1, 0)
-	ruInputBox.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
-	ruInputBox.BackgroundTransparency = 0.45
+	ruInputBox.Size = UDim2.new(1, -48, 1, 0)
+	ruInputBox.BackgroundColor3 = C.card
+	ruInputBox.BackgroundTransparency = 0.25
 	ruInputBox.BorderSizePixel = 0
 	ruInputBox.Text = ""
 	ruInputBox.PlaceholderText = "По-русски (Enter -> EN)..."
@@ -1762,16 +2345,22 @@ do
 	ruInputBox.TextXAlignment = Enum.TextXAlignment.Left
 	ruInputBox.ClearTextOnFocus = false
 	ruInputBox.Parent = inputRow
-	UIFactory.addCorner(ruInputBox, 5)
-	UIFactory.addStroke(ruInputBox, C.stroke, 0.6)
+	UIFactory.addCorner(ruInputBox, 7)
+	UIFactory.addStroke(ruInputBox, C.stroke, 0.55, 1)
 	UI.ruInputBox = ruInputBox
 
 	local inputPad = Instance.new("UIPadding")
-	inputPad.PaddingLeft = UDim.new(0, 6)
-	inputPad.PaddingRight = UDim.new(0, 6)
+	inputPad.PaddingLeft = UDim.new(0, 8)
+	inputPad.PaddingRight = UDim.new(0, 8)
 	inputPad.Parent = ruInputBox
 
-	UI.sendEnBtn = UIFactory.makeSubtleBtn(inputRow, "EN", UDim2.new(0, 42, 1, 0), UDim2.new(1, -42, 0, 0), C.ok)
+	UI.sendEnBtn = UIFactory.makeSubtleBtn(inputRow, "EN", UDim2.new(0, 42, 1, 0), UDim2.new(1, -42, 0, 0), C.accent)
+
+	-- Привязка переключения вкладок
+	tabStorm.MouseButton1Click:Connect(function() UI.switchTab("storm") end)
+	tabPumps.MouseButton1Click:Connect(function() UI.switchTab("pumps") end)
+	tabPoints.MouseButton1Click:Connect(function() UI.switchTab("points") end)
+	tabChat.MouseButton1Click:Connect(function() UI.switchTab("chat") end)
 end
 
 --------------------------------------------------------------------
@@ -1780,59 +2369,54 @@ end
 function UI.setStatus(text, color)
 	if UI.statusLabel and UI.statusLabel.Parent then
 		UI.statusLabel.Text = text
-		UI.statusLabel.TextColor3 = color or C.text
-	end
-end
-
-function UI.setUnderFloorUI(active)
-	if UI.btnUnderFloor and UI.btnUnderFloor.Parent then
-		UI.btnUnderFloor.Text = active and "Под полом: ВКЛ" or "Под пол (-4.5)"
-		UI.btnUnderFloor.BackgroundColor3 = active and C.green or C.teal
+		UI.statusLabel.TextColor3 = color or C.muted
 	end
 end
 
 function UI.updateStormHudText(liveAction)
-	if not UI.stormHudBtn or not UI.stormHudBtn.Parent then return end
-	if not S.crStormActive then
-		UI.stormHudBtn.Text = "Штурм CR [G]: ВЫКЛ"
-		UI.stormHudBtn.BackgroundColor3 = C.bg
-		UI.stormHudBtn.TextColor3 = C.muted
-	elseif liveAction then
-		UI.stormHudBtn.Text = "CR: " .. liveAction
-		UI.stormHudBtn.BackgroundColor3 = C.orange
-		UI.stormHudBtn.TextColor3 = Color3.new(1, 1, 1)
-	else
-		UI.stormHudBtn.Text = "Штурм CR [G]: ВКЛ"
-		UI.stormHudBtn.BackgroundColor3 = C.green
-		UI.stormHudBtn.TextColor3 = Color3.new(1, 1, 1)
+	if UI.stormHudLbl and UI.stormHudLbl.Parent then
+		if not S.crStormActive then
+			UI.stormHudLbl.Text = "Штурм CR [G]: ВЫКЛ"
+			UI.stormHudLbl.TextColor3 = C.muted
+			UI.stormHudDot.BackgroundColor3 = C.dotGrey
+			UI.stormHudStroke.Color = C.stroke
+		elseif liveAction then
+			UI.stormHudLbl.Text = "CR: " .. liveAction
+			UI.stormHudLbl.TextColor3 = C.warn
+			UI.stormHudDot.BackgroundColor3 = C.orange
+			UI.stormHudStroke.Color = C.orange
+		else
+			UI.stormHudLbl.Text = "Штурм CR [G]: ВКЛ"
+			UI.stormHudLbl.TextColor3 = C.ok
+			UI.stormHudDot.BackgroundColor3 = C.accent
+			UI.stormHudStroke.Color = C.accent
+		end
+	end
+
+	if UI.pillSub and UI.pillSub.Parent then
+		if S.crStormActive then
+			UI.pillSub.Text = liveAction and ("CR: " .. liveAction) or "Штурм CR активен"
+			UI.pillSub.TextColor3 = liveAction and C.warn or C.ok
+		else
+			UI.pillSub.Text = "Нажми, чтобы открыть"
+			UI.pillSub.TextColor3 = C.muted
+		end
 	end
 end
 
-function UI.syncControlAutoUI()
-	if UI.btnCrStorm and UI.btnCrStorm.Parent then
-		UI.btnCrStorm.Text = S.crStormActive and "Штурм CR [G]: ВКЛ" or "Штурм CR [G]: ВЫКЛ"
-		UI.btnCrStorm.BackgroundColor3 = S.crStormActive and C.green or C.orange
-	end
-	if UI.btnStormHudToggle and UI.btnStormHudToggle.Parent then
-		UI.btnStormHudToggle.Text = S.stormHudVisible and "HUD-кнопка: ВКЛ" or "HUD-кнопка: ВЫКЛ"
-	end
+function UI.syncControlAutoUI(instant)
+	if UI.toggles.crStorm then UI.toggles.crStorm.setState(S.crStormActive, instant) end
+	if UI.toggles.stormHud then UI.toggles.stormHud.setState(S.stormHudVisible, instant) end
+	if UI.toggles.autoPumps then UI.toggles.autoPumps.setState(S.autoPumpSabotage, instant) end
+	if UI.toggles.autoRods then UI.toggles.autoRods.setState(S.autoRodsRaise, instant) end
+	if UI.toggles.autoFeed then UI.toggles.autoFeed.setState(S.autoFeedDec, instant) end
+	if UI.toggles.underFloor then UI.toggles.underFloor.setState(S.underFloorActive, instant) end
+	if UI.toggles.translate then UI.toggles.translate.setState(S.translateEnabled, instant) end
+	if UI.toggles.chatWindow then UI.toggles.chatWindow.setState(UI.chatFrame.Visible, instant) end
 	if UI.stormHudBtn and UI.stormHudBtn.Parent then
 		UI.stormHudBtn.Visible = S.stormHudVisible
 	end
 	UI.updateStormHudText(nil)
-
-	if UI.btnAutoPumps and UI.btnAutoPumps.Parent then
-		UI.btnAutoPumps.Text = S.autoPumpSabotage and "Авто: ВКЛ" or "Авто: ВЫКЛ"
-		UI.btnAutoPumps.BackgroundColor3 = S.autoPumpSabotage and C.green or C.panel
-	end
-	if UI.btnAutoRodsRaise and UI.btnAutoRodsRaise.Parent then
-		UI.btnAutoRodsRaise.Text = S.autoRodsRaise and "Авто: ВКЛ" or "Авто +"
-		UI.btnAutoRodsRaise.BackgroundColor3 = S.autoRodsRaise and C.green or C.panel
-	end
-	if UI.btnAutoFeedDec and UI.btnAutoFeedDec.Parent then
-		UI.btnAutoFeedDec.Text = S.autoFeedDec and "Авто: ВКЛ" or "Авто --"
-		UI.btnAutoFeedDec.BackgroundColor3 = S.autoFeedDec and C.green or C.panel
-	end
 end
 
 function UI.toggleCrStorm()
@@ -1860,15 +2444,13 @@ function UI.switchTab(key)
 	for k, page in pairs(UI.tabPages) do
 		page.Visible = (k == key)
 	end
-	for k, btn in pairs(UI.tabButtons) do
-		btn.BackgroundColor3 = (k == key) and C.tabActive or C.tabIdle
+	for k, item in pairs(UI.tabButtons) do
+		local active = (k == key)
+		Util.tween(item.btn, 0.16, { BackgroundTransparency = active and 0.08 or 1 })
+		Util.tween(item.stroke, 0.16, { Transparency = active and 0.45 or 1 })
+		item.text.TextColor3 = active and C.text or C.muted
+		item.icon.TextColor3 = active and C.accent or C.muted
 	end
-end
-
-for k, btn in pairs(UI.tabButtons) do
-	btn.MouseButton1Click:Connect(function()
-		UI.switchTab(k)
-	end)
 end
 
 --------------------------------------------------------------------
@@ -1882,7 +2464,6 @@ do
 	local providerCooldown = {}
 	local translationCacheCount = 0
 	local msgCounter = 0
-	local lastTranslateErr = nil
 	local nextErrHintAt = 0
 
 	local httpRequest = (syn and syn.request)
@@ -1966,14 +2547,10 @@ do
 		local encoded = HttpService:UrlEncode(text)
 		local url = string.format(
 			"https://%s/translate_a/single?client=gtx&sl=%s&tl=%s&dt=t&q=%s",
-			host,
-			sourceLang,
-			targetLang,
-			encoded
+			host, sourceLang, targetLang, encoded
 		)
 		local raw, err = Chat.smartHttpGet(url)
 		if not raw then return nil, err end
-
 		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
 		if not okJson then return nil, "json" end
 		local parsed = parseGoogleArray(data)
@@ -1984,13 +2561,10 @@ do
 		local encoded = HttpService:UrlEncode(text)
 		local url = string.format(
 			"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=%s&tl=%s&q=%s",
-			sourceLang,
-			targetLang,
-			encoded
+			sourceLang, targetLang, encoded
 		)
 		local raw, err = Chat.smartHttpGet(url)
 		if not raw then return nil, err end
-
 		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
 		if not okJson then return nil, "json" end
 		local parsed = parseGoogleArray(data)
@@ -1999,19 +2573,11 @@ do
 
 	local function tryGoogleMobileHtml(text, sourceLang, targetLang)
 		local encoded = HttpService:UrlEncode(text)
-		local url = string.format(
-			"https://translate.google.com/m?sl=%s&tl=%s&q=%s",
-			sourceLang,
-			targetLang,
-			encoded
-		)
+		local url = string.format("https://translate.google.com/m?sl=%s&tl=%s&q=%s", sourceLang, targetLang, encoded)
 		local raw, err = Chat.smartHttpGet(url)
 		if not raw then return nil, err end
-
 		local inner = string.match(raw, '<div[^>]-class=["\']?result%-container["\']?[^>]*>(.-)</div>')
-		if not inner or inner == "" then
-			return nil, "html"
-		end
+		if not inner or inner == "" then return nil, "html" end
 		inner = string.gsub(inner, "<[^>]+>", "")
 		inner = string.match(Util.unescapeHtml(inner), "^%s*(.-)%s*$")
 		return (inner ~= "") and inner or nil, nil
@@ -2019,15 +2585,11 @@ do
 
 	local function tryFtApiTranslate(text, sourceLang, targetLang)
 		local encoded = HttpService:UrlEncode(text)
-		local url
-		if sourceLang == "auto" then
-			url = string.format("https://ftapi.pythonanywhere.com/translate?dl=%s&text=%s", targetLang, encoded)
-		else
-			url = string.format("https://ftapi.pythonanywhere.com/translate?sl=%s&dl=%s&text=%s", sourceLang, targetLang, encoded)
-		end
+		local url = (sourceLang == "auto")
+			and string.format("https://ftapi.pythonanywhere.com/translate?dl=%s&text=%s", targetLang, encoded)
+			or string.format("https://ftapi.pythonanywhere.com/translate?sl=%s&dl=%s&text=%s", sourceLang, targetLang, encoded)
 		local raw, err = Chat.smartHttpGet(url)
 		if not raw then return nil, err end
-
 		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
 		if not okJson or type(data) ~= "table" then return nil, "json" end
 		local res = data["destination-text"]
@@ -2040,38 +2602,24 @@ do
 	local function tryMyMemoryTranslate(text, sourceLang, targetLang)
 		local src = (sourceLang == "auto") and "en" or sourceLang
 		local encoded = HttpService:UrlEncode(text)
-		local url = string.format(
-			"https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s",
-			encoded,
-			src,
-			targetLang
-		)
-
+		local url = string.format("https://api.mymemory.translated.net/get?q=%s&langpair=%s%%7C%s", encoded, src, targetLang)
 		local raw, err = Chat.smartHttpGet(url)
 		if not raw then return nil, err end
-
 		local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
-		if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then
-			return nil, "json"
-		end
-
+		if not okJson or type(data) ~= "table" or type(data.responseData) ~= "table" then return nil, "json" end
 		local translated = Util.unescapeHtml(tostring(data.responseData.translatedText or ""))
-		if string.find(translated, "MYMEMORY WARNING", 1, true) then
-			return nil, "quota"
-		end
-		if translated ~= "" then
-			return translated, nil
-		end
+		if string.find(translated, "MYMEMORY WARNING", 1, true) then return nil, "quota" end
+		if translated ~= "" then return translated, nil end
 		return nil, "empty"
 	end
 
 	local PROVIDERS = {
-		{ name = "gtx",     fn = function(t, s, d) return tryGoogleSingle("translate.googleapis.com", t, s, d) end },
-		{ name = "clients5",fn = tryGoogleClients5 },
-		{ name = "gweb",    fn = function(t, s, d) return tryGoogleSingle("translate.google.com", t, s, d) end },
-		{ name = "gmobile", fn = tryGoogleMobileHtml },
-		{ name = "ftapi",   fn = tryFtApiTranslate },
-		{ name = "mymem",   fn = tryMyMemoryTranslate },
+		{ name = "gtx",      fn = function(t, s, d) return tryGoogleSingle("translate.googleapis.com", t, s, d) end },
+		{ name = "clients5", fn = tryGoogleClients5 },
+		{ name = "gweb",     fn = function(t, s, d) return tryGoogleSingle("translate.google.com", t, s, d) end },
+		{ name = "gmobile",  fn = tryGoogleMobileHtml },
+		{ name = "ftapi",    fn = tryFtApiTranslate },
+		{ name = "mymem",    fn = tryMyMemoryTranslate },
 	}
 
 	function Chat.translateText(text, sourceLang, targetLang)
@@ -2125,21 +2673,15 @@ do
 			end
 			translationCache[cacheKey] = translated
 			translationCacheCount = translationCacheCount + 1
-			lastTranslateErr = nil
 			return translated, nil
 		end
 
-		lastTranslateErr = errFound or "недоступно"
-		return nil, lastTranslateErr
+		return nil, errFound or "недоступно"
 	end
 
 	function Chat.splitChatChunks(text, maxLen)
-		if #text <= maxLen then
-			return {text}
-		end
-
-		local chunks = {}
-		local current = ""
+		if #text <= maxLen then return {text} end
+		local chunks, current = {}, ""
 		for word in string.gmatch(text, "%S+") do
 			if #current == 0 then
 				if #word > maxLen then
@@ -2159,10 +2701,7 @@ do
 				end
 			end
 		end
-
-		if current ~= "" then
-			table.insert(chunks, current)
-		end
+		if current ~= "" then table.insert(chunks, current) end
 		return chunks
 	end
 
@@ -2179,7 +2718,6 @@ do
 				end
 			end
 		end)
-
 		if not sent then
 			pcall(function()
 				local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
@@ -2190,7 +2728,6 @@ do
 				end
 			end)
 		end
-
 		return sent
 	end
 
@@ -2216,15 +2753,11 @@ do
 
 		local now = tick()
 		for k, ts in pairs(recentMap) do
-			if (now - ts) > 5 then
-				recentMap[k] = nil
-			end
+			if (now - ts) > 5 then recentMap[k] = nil end
 		end
 
 		local dedupKey = string.lower(tostring(senderName)) .. "|" .. tostring(text)
-		if recentMap[dedupKey] and (now - recentMap[dedupKey]) < 1.5 then
-			return
-		end
+		if recentMap[dedupKey] and (now - recentMap[dedupKey]) < 1.5 then return end
 		recentMap[dedupKey] = now
 
 		local shouldScroll = Chat.isChatNearBottom()
@@ -2244,12 +2777,7 @@ do
 
 		local baseLine = string.format(
 			'<font color="#94A3B8">[%s]</font> %s%s<font color="%s"><b>%s</b></font>: %s',
-			timeStr,
-			tagStr,
-			teamStr,
-			nameHex,
-			Util.escapeRich(senderName),
-			Util.escapeRich(text)
+			timeStr, tagStr, teamStr, nameHex, Util.escapeRich(senderName), Util.escapeRich(text)
 		)
 
 		local lbl = Instance.new("TextLabel")
@@ -2264,7 +2792,7 @@ do
 		lbl.Font = Enum.Font.Gotham
 		lbl.TextSize = 11
 		lbl.TextColor3 = C.text
-		lbl.TextStrokeTransparency = 0.55
+		lbl.TextStrokeTransparency = 0.65
 		lbl.Text = baseLine
 		lbl.Parent = UI.chatScroll
 
@@ -2274,9 +2802,7 @@ do
 			if oldest then oldest:Destroy() end
 		end
 
-		if shouldScroll then
-			Chat.scrollChatBottom()
-		end
+		if shouldScroll then Chat.scrollChatBottom() end
 
 		if S.translateEnabled and Util.needsTranslationToRu(text) then
 			task.spawn(function()
@@ -2285,18 +2811,14 @@ do
 				if translated then
 					if Util.utf8Lower(translated) ~= Util.utf8Lower(text) then
 						local nearEnd = Chat.isChatNearBottom()
-						lbl.Text = baseLine .. string.format('\n<font color="#86EFAC">↳ %s</font>', Util.escapeRich(translated))
-						if nearEnd then
-							Chat.scrollChatBottom()
-						end
+						lbl.Text = baseLine .. string.format('\n<font color="#6EE7B7">↳ %s</font>', Util.escapeRich(translated))
+						if nearEnd then Chat.scrollChatBottom() end
 					end
 				elseif tick() >= nextErrHintAt then
 					nextErrHintAt = tick() + 25
 					local nearEnd = Chat.isChatNearBottom()
 					lbl.Text = baseLine .. string.format('\n<font color="#FCA5A5">↳ [ошибка перевода: %s]</font>', Util.escapeRich(tErr or "?"))
-					if nearEnd then
-						Chat.scrollChatBottom()
-					end
+					if nearEnd then Chat.scrollChatBottom() end
 				end
 			end)
 		end
@@ -2331,12 +2853,8 @@ do
 			local sentAny = false
 			for idx, chunk in ipairs(chunks) do
 				if not S.isAlive then break end
-				if Chat.sendToGameChat(chunk) then
-					sentAny = true
-				end
-				if idx < #chunks then
-					task.wait(0.35)
-				end
+				if Chat.sendToGameChat(chunk) then sentAny = true end
+				if idx < #chunks then task.wait(0.35) end
 			end
 
 			if not S.isAlive or not box or not box.Parent then return end
@@ -2351,16 +2869,19 @@ do
 	function Chat.syncTranslateUI()
 		UI.chatTransBtn.Text = S.translateEnabled and "RU:ВКЛ" or "RU:ВЫКЛ"
 		UI.chatTransBtn.TextColor3 = S.translateEnabled and C.ok or C.muted
-		UI.btnChatTabTrans.Text = S.translateEnabled and "Перевод RU: ВКЛ" or "Перевод RU: ВЫКЛ"
-		UI.btnChatTabTrans.BackgroundColor3 = S.translateEnabled and C.green or C.panel
+		if UI.toggles.translate then UI.toggles.translate.setState(S.translateEnabled) end
 	end
 
 	function Chat.cycleChatAlpha()
+		local names = {"Средняя ⌄", "Лёгкая ⌄", "Плотная ⌄"}
 		S.alphaIndex = Util.nextCycleIndex(S.alphaIndex, ALPHA_MODES)
 		local a = ALPHA_MODES[S.alphaIndex]
 		UI.chatFrame.BackgroundTransparency = a
-		UI.chatScroll.BackgroundTransparency = math.min(0.92, a + 0.17)
-		UI.chatFrameStroke.Transparency = math.min(0.9, a + 0.05)
+		UI.chatScroll.BackgroundTransparency = math.min(0.85, a + 0.30)
+		UI.chatFrameStroke.Transparency = math.min(0.85, a + 0.23)
+		if UI.alphaCard then
+			UI.alphaCard.setBadge(names[S.alphaIndex], C.text)
+		end
 	end
 
 	function Chat.clearChatHistory()
@@ -2373,10 +2894,8 @@ do
 
 	function Chat.setChatVisible(state)
 		UI.chatFrame.Visible = state
-		UI.btnChatToggle.Text = state and "Скрыть окно чата" or "Открыть окно чата"
-		if state then
-			Chat.scrollChatBottom()
-		end
+		if UI.toggles.chatWindow then UI.toggles.chatWindow.setState(state) end
+		if state then Chat.scrollChatBottom() end
 	end
 
 	function Chat.toggleTranslate()
@@ -2460,7 +2979,7 @@ function Tasks.toggleUnderFloor()
 	Physics.stopAll(true)
 	local myId = S.taskId
 	S.underFloorActive = true
-	UI.setUnderFloorUI(true)
+	if UI.toggles.underFloor then UI.toggles.underFloor.setState(true) end
 
 	local anchorCF = Physics.getAnchorCFrame(hum, hrp)
 	local _, yaw, _ = anchorCF:ToEulerAnglesYXZ()
@@ -2496,7 +3015,7 @@ function Tasks.toggleUnderFloor()
 
 		if S.taskId == myId then
 			S.underFloorActive = false
-			UI.setUnderFloorUI(false)
+			if UI.toggles.underFloor then UI.toggles.underFloor.setState(false) end
 			Physics.setNoClip(false)
 			if hum and hum.Parent then
 				hum.PlatformStand = false
@@ -2607,169 +3126,36 @@ end)
 --------------------------------------------------------------------
 do
 	UI.ruInputBox.FocusLost:Connect(function(enterPressed)
-		if enterPressed then
-			Chat.submitRussianToEnglish()
-		end
+		if enterPressed then Chat.submitRussianToEnglish() end
 	end)
 	UI.sendEnBtn.MouseButton1Click:Connect(Chat.submitRussianToEnglish)
 
-	UI.btnChatToggle.MouseButton1Click:Connect(function() Chat.setChatVisible(not UI.chatFrame.Visible) end)
 	UI.chatCloseBtn.MouseButton1Click:Connect(function() Chat.setChatVisible(false) end)
 	UI.chatTransBtn.MouseButton1Click:Connect(Chat.toggleTranslate)
-	UI.btnChatTabTrans.MouseButton1Click:Connect(Chat.toggleTranslate)
 	UI.chatAlphaBtn.MouseButton1Click:Connect(Chat.cycleChatAlpha)
-	UI.btnChatTabAlpha.MouseButton1Click:Connect(Chat.cycleChatAlpha)
 	UI.chatClearBtn.MouseButton1Click:Connect(Chat.clearChatHistory)
-	UI.btnChatTabClear.MouseButton1Click:Connect(Chat.clearChatHistory)
 
 	UI.btnStop.MouseButton1Click:Connect(function()
 		Physics.stopAll(false)
 		UI.stopControlAuto()
-		UI.setStatus("Остановлено", C.muted)
+		UI.setStatus("Все действия остановлены", C.muted)
 	end)
 
-	UI.btnGen.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.GEN, "Генератор") end)
-	UI.btnComm.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.COMM, "Коммуникация") end)
-	UI.btnOuterHatch.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.OUTER_HATCH, "Внешний люк") end)
-	UI.btnInner.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.INNER, "Внутренний") end)
-	UI.btnCtrlRoom.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.CONTROL_ROOM, "Пульт (CR)") end)
-	UI.btnGenHall.MouseButton1Click:Connect(function() Tasks.startQuickTP(POINTS.GEN_HALL, "Зал генер.") end)
-
-	UI.btnSavePoint.MouseButton1Click:Connect(function()
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hrp then
-			UI.setStatus("Персонаж не найден", C.warn)
-			return
-		end
-
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		local anchorCF = Physics.getAnchorCFrame(hum, hrp)
-		S.customPoint = anchorCF and anchorCF.Position or hrp.Position
-		local fmt = string.format("Vector3.new(%.2f, %.2f, %.2f)", S.customPoint.X, S.customPoint.Y, S.customPoint.Z)
-		print("[Naramato Safe Point] " .. fmt)
-
-		if type(setclipboard) == "function" then
-			pcall(setclipboard, fmt)
-			UI.setStatus("Точка сохранена и скопирована", C.ok)
-		else
-			UI.setStatus("Точка сохранена (см. F9)", C.ok)
-		end
-	end)
-
-	UI.btnCustomTP.MouseButton1Click:Connect(function()
-		if not S.customPoint then
-			UI.setStatus("Сначала нажми 'Задать точку'", C.warn)
-			return
-		end
-		Tasks.startQuickTP(S.customPoint, "Своя точка")
-	end)
-
-	UI.btnBackTP.MouseButton1Click:Connect(function()
-		if not S.previousPosition then
-			UI.setStatus("Предыдущей точки ещё нет", C.warn)
-			return
-		end
-		Tasks.startQuickTP(S.previousPosition, "Назад")
-	end)
-
-	UI.btnHeight.MouseButton1Click:Connect(function()
-		S.extraHeightIndex = Util.nextCycleIndex(S.extraHeightIndex, EXTRA_HEIGHT_MODES)
-		UI.btnHeight.Text = "Доп. высота ТП: +" .. tostring(EXTRA_HEIGHT_MODES[S.extraHeightIndex])
-	end)
-
-	-- Штурм CR и HUD-кнопка
-	UI.btnCrStorm.MouseButton1Click:Connect(UI.toggleCrStorm)
 	UI.stormHudBtn.MouseButton1Click:Connect(function()
 		if not wasStormHudDragged() then
 			UI.toggleCrStorm()
 		end
 	end)
 
-	UI.btnStormHudToggle.MouseButton1Click:Connect(function()
-		S.stormHudVisible = not S.stormHudVisible
-		UI.syncControlAutoUI()
-	end)
-
-	UI.btnResetValves.MouseButton1Click:Connect(function()
-		Controls.resetStormValves()
-		UI.setStatus("Клапаны сброшены — сработают снова", C.ok)
-	end)
-
-	-- Насосы охлаждения
-	UI.btnKillPumps.MouseButton1Click:Connect(function()
-		local count, knownTotal, onTotal, _, offTotal, unknownTotal = Pump.processPumps(true)
-		if count > 0 then
-			UI.setStatus("Выключено насосов: " .. tostring(count), C.ok)
-			task.delay(0.75, function()
-				if S.isAlive then pcall(Pump.processPumps, false) end
-			end)
-		elseif knownTotal == 0 then
-			UI.setStatus("Насосы не прогружены", C.warn)
-		elseif onTotal > 0 then
-			UI.setStatus("Насосы дальше " .. tostring(Util.getActiveRange()) .. "м", C.warn)
-		elseif unknownTotal > 0 then
-			UI.setStatus("Насосов: " .. tostring(unknownTotal) .. ", цвет неясен", C.warn)
-		elseif offTotal > 0 then
-			UI.setStatus("Все насосы уже выключены", C.muted)
-		else
-			UI.setStatus("Нет активных насосов в радиусе", C.warn)
-		end
-	end)
-
-	UI.btnAutoPumps.MouseButton1Click:Connect(function()
-		S.autoPumpSabotage = not S.autoPumpSabotage
-		UI.syncControlAutoUI()
-		UI.setStatus(
-			S.autoPumpSabotage and "Авто-сброс насосов ВКЛ" or "Авто-сброс насосов ВЫКЛ",
-			S.autoPumpSabotage and C.ok or C.muted
-		)
-		if S.autoPumpSabotage then
-			task.spawn(Pump.processPumps, true)
-		end
-	end)
-
-	UI.btnTpPumps.MouseButton1Click:Connect(function()
-		Tasks.startQuickTP(Pump.findPumpConsolePosition(), "Насосы")
-	end)
-
-	UI.btnUnderFloor.MouseButton1Click:Connect(Tasks.toggleUnderFloor)
-
-	UI.btnSabotageRange.MouseButton1Click:Connect(function()
-		S.rangeModeIndex = Util.nextCycleIndex(S.rangeModeIndex, RANGE_MODES)
-		local r = Util.getActiveRange()
-		UI.btnSabotageRange.Text = "Дист. насосов: " .. tostring(r) .. "м"
-		UI.setStatus("Дист. насосов: " .. tostring(r) .. "м", C.text)
-		pcall(Pump.processPumps, false)
-	end)
-
-	-- Ручной перегрев в CR
-	UI.btnRodsRaise.MouseButton1Click:Connect(function() Controls.triggerRods("RAISE", false) end)
-	UI.btnRodsLower.MouseButton1Click:Connect(function() Controls.triggerRods("LOWER", false) end)
-	UI.btnAutoRodsRaise.MouseButton1Click:Connect(function()
-		S.autoRodsRaise = not S.autoRodsRaise
-		UI.syncControlAutoUI()
-		UI.setStatus(S.autoRodsRaise and "Авто-подъём стержней ВКЛ" or "Авто-подъём стержней ВЫКЛ", S.autoRodsRaise and C.ok or C.muted)
-	end)
-
-	UI.btnFeedDec.MouseButton1Click:Connect(function() Controls.burstFeedwaterDec(SETTINGS.FEED_BURST_COUNT, false) end)
-	UI.btnAutoFeedDec.MouseButton1Click:Connect(function()
-		S.autoFeedDec = not S.autoFeedDec
-		UI.syncControlAutoUI()
-		UI.setStatus(S.autoFeedDec and "Авто-сброс воды (--) ВКЛ" or "Авто-сброс воды ВЫКЛ", S.autoFeedDec and C.ok or C.muted)
-	end)
-
-	UI.btnCoolantValve.MouseButton1Click:Connect(Controls.toggleCoolantValve)
-	UI.btnFeedwaterValve.MouseButton1Click:Connect(Controls.toggleFeedwaterValve)
-
 	local function setVisible(state)
 		UI.mainFrame.Visible = state
-		UI.openBtn.Visible = not state
+		UI.openPill.Visible = not state
 	end
 
 	UI.minBtn.MouseButton1Click:Connect(function() setVisible(false) end)
-	UI.openBtn.MouseButton1Click:Connect(function()
-		if not wasOpenBtnDragged() then
+	UI.closeBtn.MouseButton1Click:Connect(Physics.cleanupAll)
+	UI.openPill.MouseButton1Click:Connect(function()
+		if not wasPillDragged() then
 			setVisible(true)
 		end
 	end)
@@ -2784,7 +3170,7 @@ do
 	end)
 end
 
-UI.switchTab("sabotage")
-UI.syncControlAutoUI()
+UI.switchTab("storm")
+UI.syncControlAutoUI(true)
 pcall(Pump.processPumps, false)
-print("[Naramato Hub + CR Storm] Загружен успешно")
+print("[Naramato Hub • AXIOS UI] Загружен успешно")
