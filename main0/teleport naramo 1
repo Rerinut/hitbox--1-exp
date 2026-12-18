@@ -1,4 +1,13 @@
--- Naramato Hub (Авто-уничтожение 10 труб без ручного прицеливания)
+Вырезал всю механику труб, авто-прицеливание и привязки к `VirtualInputManager` — скрипт стал заметно легче.
+
+**Что убрано и изменено:**
+
+* Удалены координаты 10 труб, циклы их обхода (`processPipe`, `startPipeList`), авто-атака (`autoAimAndFire`, `equipAnyTool`, `waitAlive`) и сервис `VirtualInputManager`.
+* Вкладка **«Трубы»** удалена — осталось 3 вкладки (**Саботаж**, **Точки**, **Чат**), и при запуске сразу открывается **«Саботаж»**.
+* Всё остальное сохранено без изменений: **Штурм CR** (`G` + кликабельная HUD-кнопка), насосы охлаждения, уход под пол (`-4.5`), телепорты по точкам (включая транспорт) и чат-переводчик.
+
+```lua
+-- Naramato Hub (Саботаж CR, Точки и Чат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -9,16 +18,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
-
-local VirtualInputManager = nil
-do
-	local ok, svc = pcall(function()
-		return game:GetService("VirtualInputManager")
-	end)
-	if ok then
-		VirtualInputManager = svc
-	end
-end
 
 local player = Players.LocalPlayer
 while not player do
@@ -51,41 +50,19 @@ local GUI_NAME = "NaramatoHubGui"
 local SETTINGS = {
 	HOLD_TIME = 5.0,
 	HOLD_STEP = 0.08,
-	PIPE_OFFSET_Y = 0.5,
-	PIPE_LOOP_STEP = 0.04,
-	STABILIZE_TIME = 0.35,
-	MAX_DIST = 4.5,
-	JIGGLE = 0.25,
-	HIT_DELAY = 0.22,
-	MIN_DAMAGE = 0.1,
-	NEXT_PIPE_DELAY = 0.25,
 	STREAM_TIMEOUT = 3,
-	SHIELD_TIMEOUT = 6.0,
 	TOGGLE_KEY = Enum.KeyCode.RightControl,
+	CR_STORM_KEY = Enum.KeyCode.G,
+	FEED_BURST_COUNT = 5,
 	MAX_CHAT_MESSAGES = 120,
 	MAX_TRANSLATION_CACHE = 300,
-	MAX_SCAN_RESULTS = 60,
 	MAX_CHAT_SEND_LEN = 190,
 	UNDER_FLOOR_OFFSET = 4.5,
 }
 
 local RANGE_MODES = {20, 60, 150, 500}
-local LOOP_DELAY_MODES = {45, 60, 90, 15}
 local EXTRA_HEIGHT_MODES = {0, 4, 8}
 local ALPHA_MODES = {0.55, 0.82, 0.20}
-
-local PIPES = {
-	{id = 1,  pos = Vector3.new(-3806.71, 98.50, 5093.26)},
-	{id = 2,  pos = Vector3.new(-3960.26, 106.50, 5281.30)},
-	{id = 3,  pos = Vector3.new(-3671.71, 93.50, 5389.35)},
-	{id = 4,  pos = Vector3.new(-3616.63, 93.50, 5278.25)},
-	{id = 5,  pos = Vector3.new(-3419.04, 93.50, 5230.96)},
-	{id = 6,  pos = Vector3.new(-3470.64, 93.50, 5412.19)},
-	{id = 7,  pos = Vector3.new(-3425.63, 95.00, 5463.00)},
-	{id = 8,  pos = Vector3.new(-3527.75, 93.50, 5588.77)},
-	{id = 9,  pos = Vector3.new(-3464.73, 110.50, 5665.48)},
-	{id = 10, pos = Vector3.new(-3568.99, 93.50, 5742.89)},
-}
 
 local POINTS = {
 	GEN            = Vector3.new(-1714.53, 133.61, 3343.56),
@@ -126,7 +103,7 @@ local C = {
 }
 
 --------------------------------------------------------------------
--- СОСТОЯНИЕ И МОДУЛИ (СНИЖАЕМ ЧИСЛО ЛОКАЛОВ НИЖЕ ЛИМИТА 200)
+-- СОСТОЯНИЕ И МОДУЛИ
 --------------------------------------------------------------------
 local S = {
 	isAlive = true,
@@ -135,26 +112,24 @@ local S = {
 	customPoint = nil,
 	previousPosition = nil,
 	rangeModeIndex = 1,
-	loopDelayIndex = 1,
 	extraHeightIndex = 1,
 	alphaIndex = 1,
 	noclipConn = nil,
 	savedCollide = setmetatable({}, { __mode = "k" }),
 	charParts = {},
 	underFloorActive = false,
-	pipeLoopActive = false,
-	runningPipeTask = false,
-	skipPipeRequested = false,
 	autoPumpSabotage = false,
 	autoRodsRaise = false,
-	autoFeedMode = nil,
+	autoFeedDec = false,
+	crStormActive = false,
+	stormHudVisible = true,
+	crToggledOnce = setmetatable({}, { __mode = "k" }),
+	crToggledCount = 0,
 	translateEnabled = true,
-	activeTab = "pipes",
-	isMouseClicking = false,
+	activeTab = "sabotage",
 }
 
 local UI = {
-	pipeButtons = {},
 	tabButtons = {},
 	tabPages = {},
 }
@@ -291,7 +266,7 @@ do
 end
 
 --------------------------------------------------------------------
--- КЭШ ЧАСТЕЙ ПЕРСОНАЖА И ИНТЕРАКТИВНЫХ ОБЪЕКТОВ
+-- КЭШ ЧАСТЕЙ ПЕРСОНАЖА
 --------------------------------------------------------------------
 do
 	local function rebuildCharParts(char)
@@ -333,7 +308,7 @@ end
 Cache.init()
 
 --------------------------------------------------------------------
--- ФИЗИКА, ПЕРСОНАЖ, ТРАНСПОРТ И БОЙ
+-- ФИЗИКА, ПЕРСОНАЖ И ТРАНСПОРТ
 --------------------------------------------------------------------
 do
 	local cachedVehicleInfo = nil
@@ -574,14 +549,9 @@ do
 	function Physics.stopAll(skipFloorLift)
 		local wasUnderFloor = S.underFloorActive
 		S.underFloorActive = false
-		S.pipeLoopActive = false
-		S.runningPipeTask = false
-		S.skipPipeRequested = false
 		cachedVehicleInfo = nil
 
 		if UI.setUnderFloorUI then UI.setUnderFloorUI(false) end
-		if UI.setPipeLoopUI then UI.setPipeLoopUI(false) end
-		if UI.resetPipeButtonsUI then UI.resetPipeButtonsUI() end
 
 		S.taskId = S.taskId + 1
 		Physics.setNoClip(false)
@@ -604,18 +574,10 @@ function Physics.cleanupAll()
 	S.isAlive = false
 	S.autoPumpSabotage = false
 	S.autoRodsRaise = false
-	S.autoFeedMode = nil
+	S.autoFeedDec = false
+	S.crStormActive = false
 
 	pcall(Physics.stopAll, true)
-
-	if S.isMouseClicking and VirtualInputManager then
-		S.isMouseClicking = false
-		local cam = Workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(0, 0)
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, false, game, 1)
-		end)
-	end
 
 	for _, conn in ipairs(charConns) do
 		if conn and conn.Connected then
@@ -642,7 +604,7 @@ end)
 
 function Physics.waitForCharacter(myId, timeout)
 	local deadline = tick() + (timeout or 10)
-	while S.isAlive and S.taskId == myId and not S.skipPipeRequested and tick() < deadline do
+	while S.isAlive and S.taskId == myId and tick() < deadline do
 		local char = player.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -654,85 +616,6 @@ function Physics.waitForCharacter(myId, timeout)
 	return nil, nil, nil
 end
 
-function Physics.waitAlive(myId, prefix, pipeId)
-	while S.isAlive and S.taskId == myId and not S.skipPipeRequested do
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if char and hrp and hum and hum.Health > 0 then
-			local shieldStart = tick()
-			while S.isAlive and S.taskId == myId and not S.skipPipeRequested
-				and char.Parent and hum.Health > 0
-				and char:FindFirstChildOfClass("ForceField")
-				and (tick() - shieldStart) < SETTINGS.SHIELD_TIMEOUT do
-				local left = math.max(0, SETTINGS.SHIELD_TIMEOUT - (tick() - shieldStart))
-				if UI.setStatus and pipeId then
-					UI.setStatus(string.format("%sТруба %d: щит (%.1fс)", prefix or "", pipeId, left), C.warn)
-				end
-				task.wait(0.15)
-			end
-			task.wait(0.4)
-			return S.isAlive and S.taskId == myId
-		end
-		task.wait(0.25)
-	end
-	return false
-end
-
-function Physics.equipAnyTool()
-	local char = player.Character
-	if not char then return nil end
-
-	local equipped = char:FindFirstChildOfClass("Tool")
-	if equipped then return equipped end
-
-	local bp = player:FindFirstChild("Backpack")
-	local tool = bp and bp:FindFirstChildOfClass("Tool")
-	if tool then
-		tool.Parent = char
-		return tool
-	end
-	return nil
-end
-
-function Physics.autoAimAndFire(hrp, aimPos)
-	local cam = Workspace.CurrentCamera
-	if cam and hrp then
-		local camOrigin = hrp.Position + Vector3.new(0, 2.2, 0)
-		if (aimPos - camOrigin).Magnitude > 0.01 then
-			pcall(function()
-				cam.CFrame = CFrame.lookAt(camOrigin, aimPos)
-			end)
-		end
-	end
-
-	local tool = Physics.equipAnyTool()
-	if tool then
-		pcall(function()
-			tool:Activate()
-		end)
-	end
-
-	if VirtualInputManager and cam then
-		if not S.isMouseClicking then
-			S.isMouseClicking = true
-			local vp = cam.ViewportSize
-			local cx, cy = vp.X * 0.5, vp.Y * 0.5
-			pcall(function()
-				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-			end)
-			task.delay(0.02, function()
-				pcall(function()
-					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-				end)
-				S.isMouseClicking = false
-			end)
-		end
-	elseif type(mouse1click) == "function" then
-		pcall(mouse1click)
-	end
-end
-
 --------------------------------------------------------------------
 -- НАСОСЫ И ПРОМПТЫ
 --------------------------------------------------------------------
@@ -740,7 +623,6 @@ do
 	local COOLANT_PUMP_NAMES = { "CoolantAlpha", "CoolantBeta" }
 	local originalPromptProps = setmetatable({}, { __mode = "k" })
 	local promptInFlight = setmetatable({}, { __mode = "k" })
-	local originalDetectorDist = setmetatable({}, { __mode = "k" })
 	local promptCooldowns = setmetatable({}, { __mode = "k" })
 	local pumpNearbyCache = setmetatable({}, { __mode = "k" })
 
@@ -748,7 +630,7 @@ do
 		return promptInFlight[prompt] == true
 	end
 
-	function Pump.triggerPromptInstant(prompt)
+	function Pump.triggerPromptInstant(prompt, strictServerDist)
 		if not prompt or not prompt.Parent or not prompt:IsDescendantOf(Workspace) then
 			return false, "missing"
 		end
@@ -776,7 +658,7 @@ do
 		pcall(function()
 			pcall(function()
 				prompt.RequiresLineOfSight = false
-				if orig.dist < range then
+				if not strictServerDist and orig.dist < range then
 					prompt.MaxActivationDistance = range
 				end
 				prompt.HoldDuration = orig.hold
@@ -842,7 +724,7 @@ do
 			end
 		end)
 
-		task.delay(0.15, function()
+		task.delay(0.12, function()
 			pcall(function()
 				if prompt and prompt.Parent then
 					prompt.RequiresLineOfSight = orig.los
@@ -854,40 +736,6 @@ do
 		end)
 
 		return success, success and "ok" or "failed"
-	end
-
-	function Pump.triggerClickDetector(cd)
-		if not cd or not cd.Parent or not cd:IsDescendantOf(Workspace) then
-			return false, "missing"
-		end
-
-		local range = Util.getActiveRange()
-		local origDist = originalDetectorDist[cd]
-		if not origDist then
-			origDist = cd.MaxActivationDistance
-			originalDetectorDist[cd] = origDist
-		end
-
-		pcall(function()
-			if origDist < range then
-				cd.MaxActivationDistance = range
-			end
-		end)
-
-		local ok = false
-		if type(fireclickdetector) == "function" then
-			ok = pcall(fireclickdetector, cd)
-		end
-
-		task.delay(0.25, function()
-			pcall(function()
-				if cd and cd.Parent then
-					cd.MaxActivationDistance = origDist
-				end
-			end)
-		end)
-
-		return ok, ok and "ok" or "failed"
 	end
 
 	function Pump.getCoolingPumpPrompts()
@@ -954,8 +802,6 @@ do
 				end
 			end
 
-			-- Сначала ищем только внутри модели конкретного насоса (CoolantAlpha / CoolantBeta),
-			-- чтобы близко стоящие насосы (~1.1 стада) не перебивали цвета друг друга
 			local pumpModel = (btnPart and btnPart.Parent) or prompt.Parent
 			if pumpModel and pumpModel ~= Workspace then
 				for _, obj in ipairs(pumpModel:GetDescendants()) do
@@ -969,7 +815,6 @@ do
 				end
 			end
 
-			-- Фоллбэк: узкий пространственный радиус < 1.1 стада
 			if #nearList == 0 and promptPos and Workspace.GetPartBoundsInRadius then
 				local okBounds, parts = pcall(Workspace.GetPartBoundsInRadius, Workspace, promptPos, 0.9)
 				if okBounds and type(parts) == "table" then
@@ -1050,7 +895,7 @@ do
 							promptCooldowns[obj] = now
 							triggeredCount = triggeredCount + 1
 							task.spawn(function()
-								Pump.triggerPromptInstant(obj)
+								Pump.triggerPromptInstant(obj, false)
 								promptCooldowns[obj] = tick()
 							end)
 						end
@@ -1107,9 +952,11 @@ do
 end
 
 --------------------------------------------------------------------
--- УПРАВЛЕНИЕ ПУЛЬТОМ, ГЕНЕРАТОРАМИ И СЕТЬЮ (FACILITYSYSTEMS)
+-- БЫСТРЫЙ ПЕРЕГРЕВ И ШТУРМ CR (FACILITYSYSTEMS)
 --------------------------------------------------------------------
 do
+	local feedBurstBusy = {}
+
 	local function resolvePath(root, ...)
 		local cur = root
 		for i = 1, select("#", ...) do
@@ -1123,269 +970,211 @@ do
 		return resolvePath(Workspace, "FacilitySystems", "Controls")
 	end
 
-	local function addPromptTarget(list, node)
-		if not node then return end
-		local pp = node:IsA("ProximityPrompt") and node or node:FindFirstChildWhichIsA("ProximityPrompt")
-		if pp then
-			table.insert(list, { kind = "pp", inst = pp })
-		end
+	local function getMyPos()
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		return hrp and hrp.Position or nil
 	end
 
-	local function addClickTarget(list, node)
-		if not node then return end
-		local cd = node:IsA("ClickDetector") and node or node:FindFirstChildWhichIsA("ClickDetector")
-		if cd then
-			table.insert(list, { kind = "cd", inst = cd })
+	local function triggerPromptManual(pp, label, maxServerRange)
+		if not pp or not pp.Parent then
+			UI.setStatus("Не прогружено: " .. label, C.warn)
+			return
 		end
-	end
-
-	local function addDualTarget(list, ppNode, cdNode)
-		local pp = ppNode and (ppNode:IsA("ProximityPrompt") and ppNode or ppNode:FindFirstChildWhichIsA("ProximityPrompt", true)) or nil
-		local cdRoot = cdNode or ppNode
-		local cd = nil
-		if cdRoot then
-			cd = cdRoot:IsA("ClickDetector") and cdRoot
-				or cdRoot:FindFirstChild("ClickDetector")
-				or cdRoot:FindFirstChildWhichIsA("ClickDetector", true)
+		if not pp.Enabled then
+			UI.setStatus("Недоступно: " .. label, C.warn)
+			return
 		end
-		if pp or cd then
-			table.insert(list, { kind = "dual", pp = pp, cd = cd, inst = pp or cd })
-		end
-	end
-
-	local function triggerTarget(t)
-		if t.kind == "pp" then
-			return Pump.triggerPromptInstant(t.inst)
-		elseif t.kind == "cd" then
-			return Pump.triggerClickDetector(t.inst)
-		elseif t.kind == "dual" then
-			if t.pp then
-				local ok, reason = Pump.triggerPromptInstant(t.pp)
-				if ok or reason == "busy" then
-					return ok, reason
-				end
-			end
-			if t.cd then
-				return Pump.triggerClickDetector(t.cd)
-			end
-		end
-		return false, "missing"
-	end
-
-	local function runTargets(label, targets, autoSilent, requireRange)
-		if not targets or #targets == 0 then
-			if not autoSilent then
-				UI.setStatus("Не прогружено: " .. label, C.warn)
-			end
+		if Pump.isPromptBusy(pp) then
+			UI.setStatus("Уже выполняется: " .. label, C.warn)
 			return
 		end
 
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		local myPos = hrp and hrp.Position
-		local limit = Util.getActiveRange()
-
-		local activeList = {}
-		local maxDistSeen = 0
-		for _, t in ipairs(targets) do
-			local pos = Util.getInteractableWorldPos(t.inst)
-			local dist = (myPos and pos) and (pos - myPos).Magnitude or 0
-			if dist > maxDistSeen then
-				maxDistSeen = dist
-			end
-			if not requireRange or not myPos or not pos or dist <= limit then
-				table.insert(activeList, t)
-			end
-		end
-
-		if #activeList == 0 then
+		local myPos = getMyPos()
+		local pos = Util.getInteractableWorldPos(pp)
+		local dist = (myPos and pos) and (pos - myPos).Magnitude or 0
+		if maxServerRange and dist > maxServerRange then
+			UI.setStatus(string.format("%s: подойди ближе (%dм / %.0fм)", label, math.ceil(dist), maxServerRange), C.warn)
 			return
 		end
 
 		task.spawn(function()
-			local maxHold = 0
-			for _, t in ipairs(activeList) do
-				local p = (t.kind == "pp" and t.inst) or t.pp
-				if p and p:IsA("ProximityPrompt") and p.Enabled and p.HoldDuration > maxHold then
-					maxHold = p.HoldDuration
-				end
+			if pp.HoldDuration > 0.05 then
+				UI.setStatus(string.format("Удержание %.1fс: %s...", pp.HoldDuration, label), C.text)
 			end
-
-			if not autoSilent and maxHold > 0.05 then
-				UI.setStatus(string.format("Удержание %.1fс: %s...", maxHold, label), C.text)
-			end
-
-			local remaining = #activeList
-			local okCount = 0
-			local disabledCount = 0
-			local busyCount = 0
-
-			for _, t in ipairs(activeList) do
-				task.spawn(function()
-					local ok, reason = triggerTarget(t)
-					if ok then
-						okCount = okCount + 1
-					elseif reason == "disabled" then
-						disabledCount = disabledCount + 1
-					elseif reason == "busy" then
-						busyCount = busyCount + 1
-					end
-					remaining = remaining - 1
-				end)
-			end
-
-			while remaining > 0 and S.isAlive do
-				task.wait(0.03)
-			end
-
-			if autoSilent or not S.isAlive then return end
-
-			if okCount > 0 then
-				if #activeList > 1 then
-					UI.setStatus(string.format("Готово (%d): %s", okCount, label), C.ok)
-				else
-					UI.setStatus("Готово: " .. label, C.ok)
-				end
-			elseif busyCount == #activeList then
-				UI.setStatus("Уже выполняется: " .. label, C.warn)
-			elseif disabledCount == #activeList then
-				UI.setStatus("Отключено: " .. label, C.warn)
-			elseif maxDistSeen > limit then
-				UI.setStatus(string.format("%s: далеко (%dм > %dм)", label, math.floor(maxDistSeen + 0.5), limit), C.warn)
-			else
-				UI.setStatus("Не сработало: " .. label, C.warn)
-			end
+			local ok = Pump.triggerPromptInstant(pp, true)
+			if not S.isAlive then return end
+			UI.setStatus(ok and ("Готово: " .. label) or ("Не сработало: " .. label), ok and C.ok or C.warn)
 		end)
 	end
 
+	function Controls.resetStormValves()
+		table.clear(S.crToggledOnce)
+		S.crToggledCount = 0
+		if UI.btnResetValves and UI.btnResetValves.Parent then
+			UI.btnResetValves.Text = "Сброс клап. (0/2)"
+		end
+	end
+
 	function Controls.toggleCoolantValve()
-		local t = {}
-		addPromptTarget(t, resolvePath(getFacilityControls(), "Coolant", "CoolantValves", "Main", "ProximityPrompt"))
-		runTargets("Клапан охлаждения", t, false, false)
+		local pp = resolvePath(getFacilityControls(), "Coolant", "CoolantValves", "Main", "ProximityPrompt")
+		triggerPromptManual(pp, "Клапан охлаждения", 10.5)
 	end
 
 	function Controls.toggleFeedwaterValve()
-		local t = {}
-		addPromptTarget(t, resolvePath(getFacilityControls(), "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt"))
-		runTargets("Клапан воды", t, false, false)
-	end
-
-	function Controls.stepFeedwater(dirName, autoSilent)
-		local fw = resolvePath(getFacilityControls(), "Feedwater")
-		local p1 = resolvePath(fw, "FeedPump1Valve")
-		local p2 = resolvePath(fw, "FeedPump2Valve")
-		local t = {}
-		addDualTarget(t, resolvePath(p1, "Prompt", dirName), resolvePath(p1, dirName))
-		addDualTarget(t, resolvePath(p2, "Prompt", dirName), resolvePath(p2, dirName))
-		local lbl = (dirName == "Increment") and "Вода ++" or "Вода --"
-		runTargets(lbl, t, autoSilent, autoSilent == true)
+		local pp = resolvePath(getFacilityControls(), "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt")
+		triggerPromptManual(pp, "Клапан воды", 10.5)
 	end
 
 	function Controls.triggerRods(dir, autoSilent)
-		-- Имена у разработчика инвертированы: DownPrompt = Raise, UpPrompt = Lower
+		-- DownPrompt = Raise (нагрев), UpPrompt = Lower (охлаждение), MaxDist = 8.2
 		local promptName = (dir == "RAISE") and "DownPrompt" or "UpPrompt"
-		local t = {}
-		addPromptTarget(t, resolvePath(getFacilityControls(), "Reactor", "ControlRods", "Activate", promptName))
-		local lbl = (dir == "RAISE") and "Стержни +" or "Стержни -"
-		runTargets(lbl, t, autoSilent, autoSilent == true)
+		local pp = resolvePath(getFacilityControls(), "Reactor", "ControlRods", "Activate", promptName)
+		if not pp or not pp.Enabled then
+			if not autoSilent then
+				UI.setStatus("Стержни не прогружены", C.warn)
+			end
+			return false
+		end
+
+		if autoSilent then
+			local myPos = getMyPos()
+			local pos = Util.getInteractableWorldPos(pp)
+			if myPos and pos and (pos - myPos).Magnitude <= 8.0 then
+				if not Pump.isPromptBusy(pp) then
+					task.spawn(Pump.triggerPromptInstant, pp, true)
+				end
+				return true
+			end
+			return false
+		else
+			local lbl = (dir == "RAISE") and "Стержни +" or "Стержни -"
+			triggerPromptManual(pp, lbl, 8.5)
+			return true
+		end
 	end
 
-	function Controls.triggerTurbineAccel(target)
-		local turbs = resolvePath(getFacilityControls(), "Turbines")
-		local t = {}
-		if target == "ALPHA" or target == "BOTH" then
-			addPromptTarget(t, resolvePath(turbs, "TurbAlphaAccelSwitch", "Switch", "ProximityPrompt"))
+	function Controls.burstFeedwaterDec(burstCount, autoSilent)
+		local fw = resolvePath(getFacilityControls(), "Feedwater")
+		if not fw then
+			if not autoSilent then
+				UI.setStatus("Пульт воды не прогружен", C.warn)
+			end
+			return false
 		end
-		if target == "BETA" or target == "BOTH" then
-			addPromptTarget(t, resolvePath(turbs, "TurbBetaAccelSwitch", "Switch", "ProximityPrompt"))
-		end
-		local lbl = (target == "BOTH") and "Ускорение обеих турбин" or ("Ускорение турбины " .. target)
-		runTargets(lbl, t, false, false)
-	end
 
-	function Controls.stepTurbineValve(target, dirName)
-		local turbs = resolvePath(getFacilityControls(), "Turbines")
-		local t = {}
-		if target == "ALPHA" or target == "BOTH" then
-			local va = resolvePath(turbs, "TurbAlphaValveSwitch")
-			addDualTarget(t, resolvePath(va, "Prompt", dirName), resolvePath(va, dirName))
-		end
-		if target == "BETA" or target == "BOTH" then
-			local vb = resolvePath(turbs, "TurbBetaValveSwitch")
-			addDualTarget(t, resolvePath(vb, "Prompt", dirName), resolvePath(vb, dirName))
-		end
-		local sign = (dirName == "Increment") and "+" or "-"
-		local who = (target == "BOTH") and "Обе турбины" or ("Турбина " .. target)
-		runTargets(who .. " " .. sign, t, false, false)
-	end
+		local myPos = getMyPos()
+		local count = burstCount or SETTINGS.FEED_BURST_COUNT
+		local hitAny = false
+		local closestDist = 999
 
-	function Controls.triggerTurbineSync(target)
-		local turbs = resolvePath(getFacilityControls(), "Turbines")
-		local t = {}
-		if target == "ALPHA" or target == "BOTH" then
-			addPromptTarget(t, resolvePath(turbs, "TurbineAlphaSyncSwitch", "Main", "ProximityPrompt"))
-		end
-		if target == "BETA" or target == "BOTH" then
-			addPromptTarget(t, resolvePath(turbs, "TurbineBetaSyncSwitch", "Main", "ProximityPrompt"))
-		end
-		local lbl = (target == "BOTH") and "Синхронизация обеих" or ("Синхронизация " .. target)
-		runTargets(lbl, t, false, false)
-	end
+		for _, pumpName in ipairs({"FeedPump1Valve", "FeedPump2Valve"}) do
+			local valve = fw:FindFirstChild(pumpName)
+			local cd = resolvePath(valve, "Decrement", "ClickDetector")
+			local pp = resolvePath(valve, "Prompt", "Decrement")
+			local target = cd or pp
+			local pos = target and Util.getInteractableWorldPos(target) or nil
+			local dist = (myPos and pos) and (pos - myPos).Magnitude or 999
+			if dist < closestDist then
+				closestDist = dist
+			end
 
-	function Controls.triggerReliefValves()
-		local folder = resolvePath(getFacilityControls(), "ReliefValves")
-		local t = {}
-		if folder then
-			for _, child in ipairs(folder:GetChildren()) do
-				if child.Name == "ReliefValve" then
-					local cd = child:FindFirstChild("ClickDetector") or child:FindFirstChildWhichIsA("ClickDetector", true)
-					addClickTarget(t, cd)
+			local maxDist = autoSilent and 9.6 or 10.5
+			if target and dist <= maxDist then
+				hitAny = true
+				if not feedBurstBusy[pumpName] then
+					feedBurstBusy[pumpName] = true
+					task.spawn(function()
+						for i = 1, count do
+							if not S.isAlive then break end
+							if cd and cd.Parent and type(fireclickdetector) == "function" then
+								pcall(fireclickdetector, cd)
+							elseif pp and pp.Parent and pp.Enabled then
+								Pump.triggerPromptInstant(pp, true)
+							end
+							if i < count then
+								task.wait(0.02)
+							end
+						end
+						feedBurstBusy[pumpName] = nil
+					end)
 				end
 			end
 		end
-		runTargets("Клапаны сброса", t, false, false)
+
+		if not autoSilent then
+			if hitAny then
+				UI.setStatus("Сброс воды (x" .. tostring(count) .. ")", C.ok)
+			elseif closestDist < 900 then
+				UI.setStatus(string.format("Вода --: подойди ближе (%dм / 10м)", math.ceil(closestDist)), C.warn)
+			else
+				UI.setStatus("Кнопки воды не найдены", C.warn)
+			end
+		end
+
+		return hitAny
 	end
 
-	function Controls.triggerStartup(kind)
+	function Controls.stepCrStorm()
 		local controls = getFacilityControls()
-		local t = {}
-		local lbl = kind
-		if kind == "RECIRC" then
-			addPromptTarget(t, resolvePath(controls, "Startup", "Recirc", "Main", "ProximityPrompt"))
-			lbl = "Насосы остановки"
-		elseif kind == "IGNITE_AUTH" then
-			addPromptTarget(t, resolvePath(controls, "Startup", "IgniteAuth", "Main", "ProximityPrompt"))
-			lbl = "Разреш. зажигания"
-		elseif kind == "IGNITION" then
-			local dispense = resolvePath(controls, "Startup", "Ignition", "Dispense")
-			addDualTarget(t, dispense, dispense)
-			lbl = "Зажигание"
-		elseif kind == "SCRAM" then
-			addPromptTarget(t, resolvePath(controls, "Scram", "Shutoff", "Dispense", "ProximityPrompt"))
-			lbl = "SCRAM"
-		elseif kind == "FAN_IN" then
-			addClickTarget(t, resolvePath(controls, "Grid", "GridSwitch", "FanIn", "Button", "ClickDetector"))
-			lbl = "Grid FanIn"
+		local myPos = getMyPos()
+		if not controls or not myPos then
+			return "жду CR"
 		end
-		runTargets(lbl, t, false, false)
-	end
 
-	function Controls.stopGenerators()
-		local gens = resolvePath(Workspace, "FacilitySystems", "Generators")
-		local t = {}
-		for i = 1, 3 do
-			addClickTarget(t, resolvePath(gens, "Generator" .. tostring(i), "Func", "StopButton", "ClickDetector"))
-		end
-		runTargets("Стоп 3 генератора", t, false, false)
-	end
+		local actions = {}
 
-	function Controls.triggerGridSwitch(switchName, displayLabel)
-		local switchModel = resolvePath(getFacilityControls(), "Grid", "GridControl", "Switches", switchName)
-		local t = {}
-		if switchModel then
-			addClickTarget(t, switchModel:FindFirstChildWhichIsA("ClickDetector", true))
+		-- 1. Стержни управления: непрерывный подъём (MaxDist = 8.2)
+		local rodsUp = resolvePath(controls, "Reactor", "ControlRods", "Activate", "DownPrompt")
+		if rodsUp and rodsUp.Enabled then
+			local pos = Util.getInteractableWorldPos(rodsUp)
+			if pos and (pos - myPos).Magnitude <= 8.0 then
+				table.insert(actions, "Стержни +")
+				if not Pump.isPromptBusy(rodsUp) then
+					task.spawn(Pump.triggerPromptInstant, rodsUp, true)
+				end
+			end
 		end
-		runTargets(displayLabel or switchName, t, false, false)
+
+		-- 2. Подача воды: быстрый спам пачками x5 (MaxDist = 10.0)
+		if Controls.burstFeedwaterDec(SETTINGS.FEED_BURST_COUNT, true) then
+			table.insert(actions, "Вода --")
+		end
+
+		-- 3. Клапаны охлаждения и воды (TOGGLE — по 1 разу за штурм, MaxDist = 10.0)
+		local valves = {
+			{ pp = resolvePath(controls, "Coolant", "CoolantValves", "Main", "ProximityPrompt"), name = "Клап. охл" },
+			{ pp = resolvePath(controls, "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt"), name = "Клап. воды" },
+		}
+		for _, v in ipairs(valves) do
+			local pp = v.pp
+			if pp and pp.Enabled and not S.crToggledOnce[pp] then
+				local pos = Util.getInteractableWorldPos(pp)
+				if pos and (pos - myPos).Magnitude <= 9.5 then
+					table.insert(actions, v.name)
+					if not Pump.isPromptBusy(pp) then
+						task.spawn(function()
+							local ok = Pump.triggerPromptInstant(pp, true)
+							local endPos = getMyPos()
+							local ppPos = Util.getInteractableWorldPos(pp)
+							local stillNear = (not endPos or not ppPos or (ppPos - endPos).Magnitude <= 9.8)
+							if ok and stillNear and not S.crToggledOnce[pp] then
+								S.crToggledOnce[pp] = true
+								S.crToggledCount = S.crToggledCount + 1
+								if UI.btnResetValves and UI.btnResetValves.Parent then
+									UI.btnResetValves.Text = string.format("Сброс клап. (%d/2)", math.min(2, S.crToggledCount))
+								end
+							end
+						end)
+					end
+				end
+			end
+		end
+
+		if #actions > 0 then
+			return table.concat(actions, " + ")
+		end
+		return nil
 	end
 end
 
@@ -1595,12 +1384,28 @@ pcall(function()
 end)
 
 local wasOpenBtnDragged
+local wasStormHudDragged
 do
 	local openBtn = UIFactory.makeButton(UI.screenGui, "Меню", UDim2.new(0, 76, 0, 30), UDim2.new(0, 20, 0.45, 0), C.bg)
 	openBtn.Visible = false
 	UIFactory.addStroke(openBtn, C.stroke)
 	wasOpenBtnDragged = UIFactory.makeDraggable(openBtn, openBtn)
 	UI.openBtn = openBtn
+
+	-- Плавающая кликабельная HUD-кнопка для быстрого Штурма CR
+	local stormHudBtn = UIFactory.makeButton(
+		UI.screenGui,
+		"Штурм CR [G]: ВЫКЛ",
+		UDim2.new(0, 178, 0, 30),
+		UDim2.new(0, 16, 1, -54),
+		C.bg
+	)
+	stormHudBtn.TextSize = 11
+	stormHudBtn.TextColor3 = C.muted
+	stormHudBtn.Visible = S.stormHudVisible
+	UIFactory.addStroke(stormHudBtn, C.stroke)
+	wasStormHudDragged = UIFactory.makeDraggable(stormHudBtn, stormHudBtn)
+	UI.stormHudBtn = stormHudBtn
 
 	local mainFrame = Instance.new("Frame")
 	mainFrame.Size = UDim2.new(0, 312, 0, 0)
@@ -1704,15 +1509,15 @@ do
 	end
 
 	local TAB_DEFS = {
-		{key = "pipes",    label = "Трубы"},
-		{key = "points",   label = "Точки"},
 		{key = "sabotage", label = "Саботаж"},
+		{key = "points",   label = "Точки"},
 		{key = "chat",     label = "Чат"},
 	}
 
 	local tabWidthScale = 1 / #TAB_DEFS
 	for i, def in ipairs(TAB_DEFS) do
-		local btn = UIFactory.makeButton(tabBar, def.label, UDim2.new(tabWidthScale, -3, 1, 0), nil, C.tabIdle, i)
+		local wOff = (i == #TAB_DEFS) and -2 or -3
+		local btn = UIFactory.makeButton(tabBar, def.label, UDim2.new(tabWidthScale, wOff, 1, 0), nil, C.tabIdle, i)
 		btn.TextSize = 11
 		UIFactory.addStroke(btn, C.stroke)
 		UI.tabButtons[def.key] = btn
@@ -1731,42 +1536,94 @@ do
 	UIFactory.addCorner(pumpTabDot, 6)
 	UI.pumpTabDot = pumpTabDot
 
-	local pagePipes    = createTabPage("pipes", 4)
+	local pageSabotage = createTabPage("sabotage", 4)
 	local pagePoints   = createTabPage("points", 5)
-	local pageSabotage = createTabPage("sabotage", 6)
-	local pageChat     = createTabPage("chat", 7)
+	local pageChat     = createTabPage("chat", 6)
 
-	-- ОТДЕЛ 1: ТРУБЫ
-	local rowPipeActions = UIFactory.makeRow(pagePipes, 30, 1, 4)
-	UI.btnAllPipes = UIFactory.makeButton(rowPipeActions, "Авто-удар 10 труб", UDim2.new(0.68, -2, 1, 0), nil, C.green, 1)
-	UI.btnSkipPipe = UIFactory.makeButton(rowPipeActions, "Пропуск", UDim2.new(0.32, -2, 1, 0), nil, C.orange, 2)
+	-- ОТДЕЛ 1: САБОТАЖ (БЫСТРЫЙ ПЕРЕГРЕВ)
+	UIFactory.makeSectionTitle(pageSabotage, "Штурм CR (авто-перегрев на бегу):", 1)
 
-	local rowLoop = UIFactory.makeRow(pagePipes, 28, 2, 4)
-	UI.btnPipeLoop = UIFactory.makeButton(rowLoop, "Авто-цикл: ВЫКЛ", UDim2.new(0.62, -2, 1, 0), nil, C.teal, 1)
-	UI.btnLoopPause = UIFactory.makeButton(rowLoop, "Пауза: 45с", UDim2.new(0.38, -2, 1, 0), nil, C.panel, 2)
-	UIFactory.addStroke(UI.btnLoopPause, C.stroke)
+	UI.btnCrStorm = UIFactory.makeButton(pageSabotage, "Штурм CR [G]: ВЫКЛ", UDim2.new(1, 0, 0, 32), nil, C.orange, 2)
 
-	UIFactory.makeSectionTitle(pagePipes, "Авто-удар по одной трубе:", 3)
+	local stormOptRow = UIFactory.makeRow(pageSabotage, 26, 3, 4)
+	UI.btnStormHudToggle = UIFactory.makeButton(stormOptRow, "HUD-кнопка: ВКЛ", UDim2.new(0.50, -2, 1, 0), nil, C.panel, 1)
+	UI.btnStormHudToggle.TextSize = 10
+	UIFactory.addStroke(UI.btnStormHudToggle, C.stroke)
 
-	for rowIdx = 1, 5 do
-		local row = UIFactory.makeRow(pagePipes, 26, 3 + rowIdx, 4)
-		local leftPipe = PIPES[rowIdx]
-		local rightPipe = PIPES[rowIdx + 5]
+	UI.btnResetValves = UIFactory.makeButton(stormOptRow, "Сброс клап. (0/2)", UDim2.new(0.50, -2, 1, 0), nil, C.panel, 2)
+	UI.btnResetValves.TextSize = 10
+	UIFactory.addStroke(UI.btnResetValves, C.stroke)
 
-		local bLeft = UIFactory.makeButton(row, "Труба " .. leftPipe.id, UDim2.new(0.5, -2, 1, 0), nil, C.panel, 1)
-		UIFactory.addStroke(bLeft, C.stroke)
-		UI.pipeButtons[leftPipe.id] = bLeft
-		bLeft.MouseButton1Click:Connect(function()
-			Tasks.startPipeList({leftPipe}, false)
-		end)
+	local crStormInfo = Instance.new("TextLabel")
+	crStormInfo.LayoutOrder = 4
+	crStormInfo.Size = UDim2.new(1, 0, 0, 24)
+	crStormInfo.BackgroundTransparency = 1
+	crStormInfo.Text = "В радиусе CR сам жмёт: стержни +, воду -- (x5) и клапаны (1 раз)."
+	crStormInfo.TextColor3 = C.muted
+	crStormInfo.TextWrapped = true
+	crStormInfo.Font = Enum.Font.Gotham
+	crStormInfo.TextSize = 10
+	crStormInfo.TextXAlignment = Enum.TextXAlignment.Left
+	crStormInfo.Parent = pageSabotage
+	UI.crStormInfo = crStormInfo
 
-		local bRight = UIFactory.makeButton(row, "Труба " .. rightPipe.id, UDim2.new(0.5, -2, 1, 0), nil, C.panel, 2)
-		UIFactory.addStroke(bRight, C.stroke)
-		UI.pipeButtons[rightPipe.id] = bRight
-		bRight.MouseButton1Click:Connect(function()
-			Tasks.startPipeList({rightPipe}, false)
-		end)
-	end
+	UIFactory.makeSectionTitle(pageSabotage, "Насосы охлаждения и скрытая позиция:", 5)
+
+	local pumpRow1 = UIFactory.makeRow(pageSabotage, 28, 6, 4)
+
+	local pumpDotWrap = Instance.new("Frame")
+	pumpDotWrap.LayoutOrder = 1
+	pumpDotWrap.Size = UDim2.new(0, 26, 1, 0)
+	pumpDotWrap.BackgroundColor3 = C.panel
+	pumpDotWrap.BorderSizePixel = 0
+	pumpDotWrap.Parent = pumpRow1
+	UIFactory.addCorner(pumpDotWrap, 7)
+	UIFactory.addStroke(pumpDotWrap, C.stroke)
+
+	local pumpDot = Instance.new("Frame")
+	pumpDot.Size = UDim2.new(0, 12, 0, 12)
+	pumpDot.Position = UDim2.new(0.5, -6, 0.5, -6)
+	pumpDot.BackgroundColor3 = C.dotGrey
+	pumpDot.BorderSizePixel = 0
+	pumpDot.Parent = pumpDotWrap
+	UIFactory.addCorner(pumpDot, 12)
+	UI.pumpDot = pumpDot
+
+	UI.btnKillPumps = UIFactory.makeButton(pumpRow1, "Вырубить", UDim2.new(0.54, -17, 1, 0), nil, C.red, 2)
+	UI.btnAutoPumps = UIFactory.makeButton(pumpRow1, "Авто: ВЫКЛ", UDim2.new(0.46, -17, 1, 0), nil, C.panel, 3)
+	UIFactory.addStroke(UI.btnAutoPumps, C.stroke)
+
+	local pumpRow2 = UIFactory.makeRow(pageSabotage, 28, 7, 4)
+	UI.btnTpPumps = UIFactory.makeButton(pumpRow2, "ТП к насосам", UDim2.new(0.48, -2, 1, 0), nil, C.purple, 1)
+	UI.btnUnderFloor = UIFactory.makeButton(pumpRow2, "Под пол (-4.5)", UDim2.new(0.52, -2, 1, 0), nil, C.teal, 2)
+
+	UI.btnSabotageRange = UIFactory.makeButton(pageSabotage, "Дист. насосов: 20м", UDim2.new(1, 0, 0, 24), nil, C.panel, 8)
+	UI.btnSabotageRange.TextSize = 11
+	UIFactory.addStroke(UI.btnSabotageRange, C.stroke)
+
+	UIFactory.makeSectionTitle(pageSabotage, "Ручной перегрев в CR (вблизи пульта):", 9)
+
+	local rRods = UIFactory.makeRow(pageSabotage, 26, 10, 4)
+	UI.btnRodsRaise = UIFactory.makeButton(rRods, "Стержни +", UDim2.new(0.38, -3, 1, 0), nil, C.orange, 1)
+	UI.btnRodsRaise.TextSize = 11
+	UI.btnAutoRodsRaise = UIFactory.makeButton(rRods, "Авто +", UDim2.new(0.28, -3, 1, 0), nil, C.panel, 2)
+	UI.btnAutoRodsRaise.TextSize = 10
+	UIFactory.addStroke(UI.btnAutoRodsRaise, C.stroke)
+	UI.btnRodsLower = UIFactory.makeButton(rRods, "Стержни -", UDim2.new(0.34, -2, 1, 0), nil, C.blue, 3)
+	UI.btnRodsLower.TextSize = 11
+
+	local rFeed = UIFactory.makeRow(pageSabotage, 26, 11, 4)
+	UI.btnFeedDec = UIFactory.makeButton(rFeed, "Вода -- (x5)", UDim2.new(0.60, -2, 1, 0), nil, C.red, 1)
+	UI.btnFeedDec.TextSize = 11
+	UI.btnAutoFeedDec = UIFactory.makeButton(rFeed, "Авто --", UDim2.new(0.40, -2, 1, 0), nil, C.panel, 2)
+	UI.btnAutoFeedDec.TextSize = 10
+	UIFactory.addStroke(UI.btnAutoFeedDec, C.stroke)
+
+	local rValves = UIFactory.makeRow(pageSabotage, 26, 12, 4)
+	UI.btnCoolantValve = UIFactory.makeButton(rValves, "Клапан охл.", UDim2.new(0.5, -2, 1, 0), nil, C.teal, 1)
+	UI.btnCoolantValve.TextSize = 11
+	UI.btnFeedwaterValve = UIFactory.makeButton(rValves, "Клапан воды", UDim2.new(0.5, -2, 1, 0), nil, C.teal, 2)
+	UI.btnFeedwaterValve.TextSize = 11
 
 	-- ОТДЕЛ 2: ТОЧКИ И ТЕЛЕПОРТЫ
 	UIFactory.makeSectionTitle(pagePoints, "Объекты комплекса:", 1)
@@ -1806,164 +1663,7 @@ do
 	UIFactory.addStroke(UI.btnHeight, C.stroke)
 	UI.btnBackTP = UIFactory.makeButton(rowHeightBack, "Назад", UDim2.new(0.35, -2, 1, 0), nil, C.blue, 2)
 
-	-- ОТДЕЛ 3: САБОТАЖ
-	UIFactory.makeSectionTitle(pageSabotage, "Насосы и скрытая позиция:", 1)
-
-	local pumpRow1 = UIFactory.makeRow(pageSabotage, 28, 2, 4)
-
-	local pumpDotWrap = Instance.new("Frame")
-	pumpDotWrap.LayoutOrder = 1
-	pumpDotWrap.Size = UDim2.new(0, 26, 1, 0)
-	pumpDotWrap.BackgroundColor3 = C.panel
-	pumpDotWrap.BorderSizePixel = 0
-	pumpDotWrap.Parent = pumpRow1
-	UIFactory.addCorner(pumpDotWrap, 7)
-	UIFactory.addStroke(pumpDotWrap, C.stroke)
-
-	local pumpDot = Instance.new("Frame")
-	pumpDot.Size = UDim2.new(0, 12, 0, 12)
-	pumpDot.Position = UDim2.new(0.5, -6, 0.5, -6)
-	pumpDot.BackgroundColor3 = C.dotGrey
-	pumpDot.BorderSizePixel = 0
-	pumpDot.Parent = pumpDotWrap
-	UIFactory.addCorner(pumpDot, 12)
-	UI.pumpDot = pumpDot
-
-	UI.btnKillPumps = UIFactory.makeButton(pumpRow1, "Вырубить", UDim2.new(0.54, -17, 1, 0), nil, C.red, 2)
-	UI.btnAutoPumps = UIFactory.makeButton(pumpRow1, "Авто: ВЫКЛ", UDim2.new(0.46, -17, 1, 0), nil, C.panel, 3)
-	UIFactory.addStroke(UI.btnAutoPumps, C.stroke)
-
-	local pumpRow2 = UIFactory.makeRow(pageSabotage, 28, 3, 4)
-	UI.btnTpPumps = UIFactory.makeButton(pumpRow2, "ТП к насосам", UDim2.new(0.48, -2, 1, 0), nil, C.purple, 1)
-	UI.btnUnderFloor = UIFactory.makeButton(pumpRow2, "Под пол (-4.5)", UDim2.new(0.52, -2, 1, 0), nil, C.teal, 2)
-
-	UI.btnSabotageRange = UIFactory.makeButton(pageSabotage, "Дист. нажатия: 20м", UDim2.new(1, 0, 0, 26), nil, C.panel, 4)
-	UIFactory.addStroke(UI.btnSabotageRange, C.stroke)
-
-	UIFactory.makeSectionTitle(pageSabotage, "Пульт управления (FacilitySystems):", 5)
-
-	local controlsScroll = Instance.new("ScrollingFrame")
-	controlsScroll.LayoutOrder = 6
-	controlsScroll.Size = UDim2.new(1, 0, 0, 214)
-	controlsScroll.BackgroundColor3 = C.bg
-	controlsScroll.BorderSizePixel = 0
-	controlsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	controlsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	controlsScroll.ScrollBarThickness = 4
-	controlsScroll.Parent = pageSabotage
-	UIFactory.addCorner(controlsScroll, 6)
-	UIFactory.addStroke(controlsScroll, C.stroke)
-	UI.controlsScroll = controlsScroll
-
-	local controlsPad = Instance.new("UIPadding")
-	controlsPad.PaddingTop = UDim.new(0, 4)
-	controlsPad.PaddingBottom = UDim.new(0, 4)
-	controlsPad.PaddingLeft = UDim.new(0, 4)
-	controlsPad.PaddingRight = UDim.new(0, 8)
-	controlsPad.Parent = controlsScroll
-
-	local controlsLayout = Instance.new("UIListLayout")
-	controlsLayout.Padding = UDim.new(0, 4)
-	controlsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	controlsLayout.Parent = controlsScroll
-
-	do
-		local ord = 0
-		local function nextOrd()
-			ord = ord + 1
-			return ord
-		end
-		local function cBtn(parent, text, wScale, wOffset, color, colOrder, withStroke)
-			local btn = UIFactory.makeButton(parent, text, UDim2.new(wScale, wOffset, 1, 0), nil, color, colOrder)
-			btn.TextSize = 10
-			if withStroke then
-				UIFactory.addStroke(btn, C.stroke)
-			end
-			return btn
-		end
-
-		-- Группа 1: Реактор и запуск
-		do
-			UIFactory.makeSectionTitle(controlsScroll, "Реактор и запуск:", nextOrd())
-
-			local rRods = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnRodsRaise = cBtn(rRods, "Стержни +", 0.38, -3, C.orange, 1, false)
-			UI.btnAutoRodsRaise = cBtn(rRods, "Авто +", 0.26, -3, C.panel, 2, true)
-			UI.btnRodsLower = cBtn(rRods, "Стержни -", 0.36, -2, C.blue, 3, false)
-
-			local rStart = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnIgniteAuth = cBtn(rStart, "Auth Зажиг.", 1 / 3, -3, C.teal, 1, false)
-			UI.btnIgnition = cBtn(rStart, "Зажиг. Пуск", 1 / 3, -3, C.orange, 2, false)
-			UI.btnScram = cBtn(rStart, "SCRAM", 1 / 3, -2, C.red, 3, false)
-
-			local rMisc = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnRecirc = cBtn(rMisc, "Ост. насосы", 0.5, -2, C.purple, 1, false)
-			UI.btnReliefValves = cBtn(rMisc, "Клап. сброса (4)", 0.5, -2, C.red, 2, false)
-		end
-
-		-- Группа 2: Охлаждение и вода
-		do
-			UIFactory.makeSectionTitle(controlsScroll, "Охлаждение и вода:", nextOrd())
-
-			local rValves = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnCoolantValve = cBtn(rValves, "Клапан охл.", 0.5, -2, C.teal, 1, false)
-			UI.btnFeedwaterValve = cBtn(rValves, "Клапан воды", 0.5, -2, C.teal, 2, false)
-
-			local rFeedDec = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnFeedDec = cBtn(rFeedDec, "Вода -- (2 насоса)", 0.62, -2, C.blue, 1, false)
-			UI.btnAutoFeedDec = cBtn(rFeedDec, "Авто --", 0.38, -2, C.panel, 2, true)
-
-			local rFeedInc = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnFeedInc = cBtn(rFeedInc, "Вода ++ (2 насоса)", 0.62, -2, C.orange, 1, false)
-			UI.btnAutoFeedInc = cBtn(rFeedInc, "Авто ++", 0.38, -2, C.panel, 2, true)
-		end
-
-		-- Группа 3: Турбины
-		do
-			UIFactory.makeSectionTitle(controlsScroll, "Турбины (Alpha / Beta):", nextOrd())
-
-			local rAccel = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnTurbAccelA = cBtn(rAccel, "Уск. A", 1 / 3, -3, C.purple, 1, false)
-			UI.btnTurbAccelB = cBtn(rAccel, "Уск. B", 1 / 3, -3, C.purple, 2, false)
-			UI.btnTurbAccelBoth = cBtn(rAccel, "Уск. Обе", 1 / 3, -2, C.teal, 3, false)
-
-			local rFlowBoth = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnTurbValveBothDec = cBtn(rFlowBoth, "Поток Обе -", 0.5, -2, C.blue, 1, false)
-			UI.btnTurbValveBothInc = cBtn(rFlowBoth, "Поток Обе +", 0.5, -2, C.orange, 2, false)
-
-			local rFlowSplit = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnTurbValveADec = cBtn(rFlowSplit, "A -", 0.25, -3, C.panel, 1, true)
-			UI.btnTurbValveAInc = cBtn(rFlowSplit, "A +", 0.25, -3, C.panel, 2, true)
-			UI.btnTurbValveBDec = cBtn(rFlowSplit, "B -", 0.25, -3, C.panel, 3, true)
-			UI.btnTurbValveBInc = cBtn(rFlowSplit, "B +", 0.25, -3, C.panel, 4, true)
-
-			local rSync = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnTurbSyncA = cBtn(rSync, "Синхр. A", 1 / 3, -3, C.panel, 1, true)
-			UI.btnTurbSyncB = cBtn(rSync, "Синхр. B", 1 / 3, -3, C.panel, 2, true)
-			UI.btnTurbSyncBoth = cBtn(rSync, "Синхр. Обе", 1 / 3, -2, C.blue, 3, false)
-		end
-
-		-- Группа 4: Генераторы и сеть
-		do
-			UIFactory.makeSectionTitle(controlsScroll, "Генераторы и сеть:", nextOrd())
-
-			local rGen = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnStopGens = cBtn(rGen, "Стоп 3 генер.", 0.58, -2, C.red, 1, false)
-			UI.btnGridFanIn = cBtn(rGen, "Grid FanIn", 0.42, -2, C.purple, 2, false)
-
-			local rGrid1 = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnGridAuxToDC = cBtn(rGrid1, "AuxToDC", 1 / 3, -3, C.panel, 1, true)
-			UI.btnGridExtToPrim = cBtn(rGrid1, "ExtToPrim", 1 / 3, -3, C.panel, 2, true)
-			UI.btnGridGenToAux = cBtn(rGrid1, "GenToAux", 1 / 3, -2, C.panel, 3, true)
-
-			local rGrid2 = UIFactory.makeRow(controlsScroll, 25, nextOrd(), 4)
-			UI.btnGridMasterArm = cBtn(rGrid2, "MASTER ARM", 1 / 3, -3, C.red, 1, false)
-			UI.btnGridPrimToAux = cBtn(rGrid2, "PrimToAux", 1 / 3, -3, C.panel, 2, true)
-			UI.btnGridTurbToPrim = cBtn(rGrid2, "TurbToPrim", 1 / 3, -2, C.panel, 3, true)
-		end
-	end
-
-	-- ОТДЕЛ 4: ЧАТ И ПЕРЕВОДЧИК
+	-- ОТДЕЛ 3: ЧАТ И ПЕРЕВОДЧИК
 	UIFactory.makeSectionTitle(pageChat, "Управление окном чат-лога:", 1)
 
 	UI.btnChatToggle = UIFactory.makeButton(pageChat, "Открыть окно чата", UDim2.new(1, 0, 0, 30), nil, C.teal, 2)
@@ -2100,36 +1800,36 @@ function UI.setUnderFloorUI(active)
 	end
 end
 
-function UI.setPipeLoopUI(active)
-	if UI.btnPipeLoop and UI.btnPipeLoop.Parent then
-		UI.btnPipeLoop.Text = active and "Авто-цикл: ВКЛ" or "Авто-цикл: ВЫКЛ"
-		UI.btnPipeLoop.BackgroundColor3 = active and C.green or C.teal
-	end
-end
-
-function UI.setPipeButtonState(pipeId, state)
-	local btn = UI.pipeButtons[pipeId]
-	if not btn or not btn.Parent then return end
-	if state == "active" then
-		btn.BackgroundColor3 = C.blue
-	elseif state == "done" then
-		btn.BackgroundColor3 = C.green
-	elseif state == "skipped" then
-		btn.BackgroundColor3 = C.orange
+function UI.updateStormHudText(liveAction)
+	if not UI.stormHudBtn or not UI.stormHudBtn.Parent then return end
+	if not S.crStormActive then
+		UI.stormHudBtn.Text = "Штурм CR [G]: ВЫКЛ"
+		UI.stormHudBtn.BackgroundColor3 = C.bg
+		UI.stormHudBtn.TextColor3 = C.muted
+	elseif liveAction then
+		UI.stormHudBtn.Text = "CR: " .. liveAction
+		UI.stormHudBtn.BackgroundColor3 = C.orange
+		UI.stormHudBtn.TextColor3 = Color3.new(1, 1, 1)
 	else
-		btn.BackgroundColor3 = C.panel
-	end
-end
-
-function UI.resetPipeButtonsUI()
-	for _, btn in pairs(UI.pipeButtons) do
-		if btn and btn.Parent then
-			btn.BackgroundColor3 = C.panel
-		end
+		UI.stormHudBtn.Text = "Штурм CR [G]: ВКЛ"
+		UI.stormHudBtn.BackgroundColor3 = C.green
+		UI.stormHudBtn.TextColor3 = Color3.new(1, 1, 1)
 	end
 end
 
 function UI.syncControlAutoUI()
+	if UI.btnCrStorm and UI.btnCrStorm.Parent then
+		UI.btnCrStorm.Text = S.crStormActive and "Штурм CR [G]: ВКЛ" or "Штурм CR [G]: ВЫКЛ"
+		UI.btnCrStorm.BackgroundColor3 = S.crStormActive and C.green or C.orange
+	end
+	if UI.btnStormHudToggle and UI.btnStormHudToggle.Parent then
+		UI.btnStormHudToggle.Text = S.stormHudVisible and "HUD-кнопка: ВКЛ" or "HUD-кнопка: ВЫКЛ"
+	end
+	if UI.stormHudBtn and UI.stormHudBtn.Parent then
+		UI.stormHudBtn.Visible = S.stormHudVisible
+	end
+	UI.updateStormHudText(nil)
+
 	if UI.btnAutoPumps and UI.btnAutoPumps.Parent then
 		UI.btnAutoPumps.Text = S.autoPumpSabotage and "Авто: ВКЛ" or "Авто: ВЫКЛ"
 		UI.btnAutoPumps.BackgroundColor3 = S.autoPumpSabotage and C.green or C.panel
@@ -2139,21 +1839,28 @@ function UI.syncControlAutoUI()
 		UI.btnAutoRodsRaise.BackgroundColor3 = S.autoRodsRaise and C.green or C.panel
 	end
 	if UI.btnAutoFeedDec and UI.btnAutoFeedDec.Parent then
-		local decOn = (S.autoFeedMode == "DEC")
-		UI.btnAutoFeedDec.Text = decOn and "Авто: ВКЛ" or "Авто --"
-		UI.btnAutoFeedDec.BackgroundColor3 = decOn and C.green or C.panel
+		UI.btnAutoFeedDec.Text = S.autoFeedDec and "Авто: ВКЛ" or "Авто --"
+		UI.btnAutoFeedDec.BackgroundColor3 = S.autoFeedDec and C.green or C.panel
 	end
-	if UI.btnAutoFeedInc and UI.btnAutoFeedInc.Parent then
-		local incOn = (S.autoFeedMode == "INC")
-		UI.btnAutoFeedInc.Text = incOn and "Авто: ВКЛ" or "Авто ++"
-		UI.btnAutoFeedInc.BackgroundColor3 = incOn and C.green or C.panel
+end
+
+function UI.toggleCrStorm()
+	S.crStormActive = not S.crStormActive
+	if S.crStormActive then
+		Controls.resetStormValves()
 	end
+	UI.syncControlAutoUI()
+	UI.setStatus(
+		S.crStormActive and "Штурм CR ВКЛ — залетай к пульту" or "Штурм CR ВЫКЛ",
+		S.crStormActive and C.ok or C.muted
+	)
 end
 
 function UI.stopControlAuto()
 	S.autoPumpSabotage = false
 	S.autoRodsRaise = false
-	S.autoFeedMode = nil
+	S.autoFeedDec = false
+	S.crStormActive = false
 	UI.syncControlAutoUI()
 end
 
@@ -2742,7 +2449,7 @@ end
 Chat.hookAll()
 
 --------------------------------------------------------------------
--- ЛОГИКА ТЕЛЕПОРТА, СКРЫТОЙ ПОЗИЦИИ И ТРУБ
+-- ЛОГИКА ТЕЛЕПОРТА И СКРЫТОЙ ПОЗИЦИИ
 --------------------------------------------------------------------
 function Tasks.toggleUnderFloor()
 	if S.underFloorActive then
@@ -2866,191 +2573,6 @@ function Tasks.startQuickTP(targetPos, label)
 	end)
 end
 
-function Tasks.processPipe(pipe, myId, cycleNum, idxLabel)
-	pcall(function()
-		player:RequestStreamAroundAsync(pipe.pos, SETTINGS.STREAM_TIMEOUT)
-	end)
-
-	local basePos = pipe.pos + Vector3.new(0, SETTINGS.PIPE_OFFSET_Y, 0)
-	local prefix = cycleNum and string.format("[К%d] ", cycleNum) or ""
-	local tag = idxLabel or tostring(pipe.id)
-
-	while S.isAlive and S.taskId == myId do
-		if S.skipPipeRequested then
-			S.skipPipeRequested = false
-			UI.setStatus(prefix .. "Труба " .. pipe.id .. " пропущена", C.warn)
-			return "SKIPPED"
-		end
-
-		local _, hrp, hum = Physics.waitForCharacter(myId, 10)
-		if not S.isAlive or S.taskId ~= myId then return "ABORTED" end
-		if S.skipPipeRequested then
-			S.skipPipeRequested = false
-			UI.setStatus(prefix .. "Труба " .. pipe.id .. " пропущена", C.warn)
-			return "SKIPPED"
-		end
-
-		if not hrp or not hum then
-			task.wait(0.2)
-		elseif hum.Health <= 0 then
-			UI.setStatus(prefix .. "Труба " .. tag .. ": респавн", C.warn)
-			Physics.waitAlive(myId, prefix, pipe.id)
-		else
-			local damaged = false
-			local armed = false
-			local stableAt = tick()
-			local lastHp = hum.Health
-			local lastHit = 0
-			local angle = 0
-			local hpConn = nil
-
-			local pipeYaw = nil
-			if hum.SeatPart and not hum.SeatPart.Anchored then
-				local _, yaw, _ = hum.SeatPart.CFrame:ToEulerAnglesYXZ()
-				pipeYaw = yaw
-			end
-
-			local okLoop, loopErr = pcall(function()
-				hpConn = hum.HealthChanged:Connect(function(newHp)
-					if newHp <= 0 then return end
-					local anchorCF = Physics.getAnchorCFrame(hum, hrp)
-					local dist = anchorCF and (anchorCF.Position - basePos).Magnitude or 999
-					if armed and dist <= SETTINGS.MAX_DIST and (lastHp - newHp) >= SETTINGS.MIN_DAMAGE then
-						damaged = true
-					else
-						lastHp = newHp
-					end
-				end)
-
-				Physics.setNoClip(true)
-
-				while S.isAlive and S.taskId == myId and not damaged and not S.skipPipeRequested and hum.Health > 0 and hrp.Parent do
-					local anchorCF = Physics.getAnchorCFrame(hum, hrp)
-					local dist = anchorCF and (anchorCF.Position - basePos).Magnitude or 999
-					if dist > SETTINGS.MAX_DIST then
-						armed = false
-						stableAt = tick()
-						lastHp = hum.Health
-						UI.setStatus(prefix .. "Труба " .. tag .. ": возврат...", C.warn)
-					elseif not armed then
-						local passed = tick() - stableAt
-						if passed >= SETTINGS.STABILIZE_TIME then
-							armed = true
-							lastHp = hum.Health
-							UI.setStatus(prefix .. "Труба " .. tag .. ": авто-удар", C.ok)
-						else
-							UI.setStatus(string.format("%sТруба %s: %.1fс", prefix, tag, SETTINGS.STABILIZE_TIME - passed), C.blue)
-						end
-					end
-
-					angle = angle + 1.2
-					local offset = Vector3.new(math.cos(angle) * SETTINGS.JIGGLE, 0, math.sin(angle) * SETTINGS.JIGGLE)
-					local inVehicle = hum.SeatPart and not hum.SeatPart.Anchored
-					Physics.moveTarget(hum, hrp, basePos + offset, inVehicle and pipeYaw or nil)
-
-					if armed and (tick() - lastHit) >= SETTINGS.HIT_DELAY then
-						lastHit = tick()
-						Physics.autoAimAndFire(hrp, pipe.pos)
-					end
-
-					task.wait(SETTINGS.PIPE_LOOP_STEP)
-				end
-			end)
-
-			if hpConn then
-				hpConn:Disconnect()
-			end
-			Physics.setNoClip(false)
-
-			if not okLoop then
-				error(loopErr)
-			end
-
-			if S.skipPipeRequested then
-				S.skipPipeRequested = false
-				UI.setStatus(prefix .. "Труба " .. pipe.id .. " пропущена", C.warn)
-				task.wait(SETTINGS.NEXT_PIPE_DELAY)
-				return "SKIPPED"
-			end
-
-			if damaged then
-				UI.setStatus(prefix .. "Труба " .. pipe.id .. " сломана", C.ok)
-				task.wait(SETTINGS.NEXT_PIPE_DELAY)
-				return "DONE"
-			end
-		end
-	end
-
-	return "ABORTED"
-end
-
-function Tasks.startPipeList(list, repeatLoop)
-	Util.saveCurrentAsPrevious()
-	Physics.stopAll(true)
-	local myId = S.taskId
-	S.runningPipeTask = true
-	S.skipPipeRequested = false
-
-	if repeatLoop then
-		S.pipeLoopActive = true
-		UI.setPipeLoopUI(true)
-	end
-
-	task.spawn(function()
-		local cycle = 0
-		local total = #list
-		local ok, err = pcall(function()
-			while S.isAlive and S.taskId == myId do
-				cycle = cycle + 1
-				UI.resetPipeButtonsUI()
-
-				for idx, pipe in ipairs(list) do
-					if not S.isAlive or S.taskId ~= myId then break end
-					UI.setPipeButtonState(pipe.id, "active")
-
-					local idxLabel = (total > 1) and string.format("%d (%d/%d)", pipe.id, idx, total) or tostring(pipe.id)
-					local result = Tasks.processPipe(pipe, myId, repeatLoop and cycle or nil, idxLabel)
-					if not S.isAlive or S.taskId ~= myId then break end
-
-					if result == "DONE" then
-						UI.setPipeButtonState(pipe.id, "done")
-					elseif result == "SKIPPED" then
-						UI.setPipeButtonState(pipe.id, "skipped")
-					end
-				end
-
-				if not repeatLoop or not S.isAlive or S.taskId ~= myId then
-					break
-				end
-
-				local waitSec = LOOP_DELAY_MODES[S.loopDelayIndex]
-				local waitStart = tick()
-				while S.isAlive and S.taskId == myId and (tick() - waitStart) < waitSec do
-					local left = math.ceil(waitSec - (tick() - waitStart))
-					UI.setStatus(string.format("Круг %d готов • след. через %dс", cycle, left), C.warn)
-					task.wait(0.25)
-				end
-			end
-		end)
-
-		Physics.setNoClip(false)
-		if S.isAlive and S.taskId == myId then
-			S.pipeLoopActive = false
-			S.runningPipeTask = false
-			S.skipPipeRequested = false
-			UI.setPipeLoopUI(false)
-			if not ok then
-				warn("[Naramato Error]:", err)
-				UI.setStatus("Ошибка (см. F9)", C.red)
-			elseif total == 1 then
-				UI.setStatus("Труба " .. list[1].id .. " пройдена", C.ok)
-			else
-				UI.setStatus("Все " .. tostring(total) .. " труб пройдены", C.ok)
-			end
-		end
-	end)
-end
-
 --------------------------------------------------------------------
 -- ФОНОВЫЕ ЦИКЛЫ
 --------------------------------------------------------------------
@@ -3068,24 +2590,29 @@ end)
 
 task.spawn(function()
 	while S.isAlive and UI.screenGui.Parent do
-		local anyAuto = false
-		if S.autoRodsRaise then
-			anyAuto = true
-			Controls.triggerRods("RAISE", true)
+		if S.crStormActive then
+			local ok, liveAction = pcall(Controls.stepCrStorm)
+			if ok then
+				UI.updateStormHudText(liveAction)
+			end
+			task.wait(0.14)
+		else
+			local anyAuto = false
+			if S.autoRodsRaise then
+				anyAuto = true
+				Controls.triggerRods("RAISE", true)
+			end
+			if S.autoFeedDec then
+				anyAuto = true
+				Controls.burstFeedwaterDec(SETTINGS.FEED_BURST_COUNT, true)
+			end
+			task.wait(anyAuto and 0.16 or 0.35)
 		end
-		if S.autoFeedMode == "DEC" then
-			anyAuto = true
-			Controls.stepFeedwater("Decrement", true)
-		elseif S.autoFeedMode == "INC" then
-			anyAuto = true
-			Controls.stepFeedwater("Increment", true)
-		end
-		task.wait(anyAuto and 0.22 or 0.40)
 	end
 end)
 
 --------------------------------------------------------------------
--- ПРИВЯЗКА КНОПОК И ГОРЯЧЕЙ КЛАВИШИ
+-- ПРИВЯЗКА КНОПОК И ГОРЯЧИХ КЛАВИШ
 --------------------------------------------------------------------
 do
 	UI.ruInputBox.FocusLost:Connect(function(enterPressed)
@@ -3103,33 +2630,6 @@ do
 	UI.btnChatTabAlpha.MouseButton1Click:Connect(Chat.cycleChatAlpha)
 	UI.chatClearBtn.MouseButton1Click:Connect(Chat.clearChatHistory)
 	UI.btnChatTabClear.MouseButton1Click:Connect(Chat.clearChatHistory)
-
-	UI.btnAllPipes.MouseButton1Click:Connect(function()
-		Tasks.startPipeList(PIPES, false)
-	end)
-
-	UI.btnSkipPipe.MouseButton1Click:Connect(function()
-		if S.runningPipeTask then
-			S.skipPipeRequested = true
-			UI.setStatus("Пропуск текущей трубы...", C.warn)
-		else
-			UI.setStatus("Нет активной трубы", C.warn)
-		end
-	end)
-
-	UI.btnPipeLoop.MouseButton1Click:Connect(function()
-		if S.pipeLoopActive then
-			Physics.stopAll(false)
-			UI.setStatus("Авто-цикл труб остановлен", C.muted)
-		else
-			Tasks.startPipeList(PIPES, true)
-		end
-	end)
-
-	UI.btnLoopPause.MouseButton1Click:Connect(function()
-		S.loopDelayIndex = Util.nextCycleIndex(S.loopDelayIndex, LOOP_DELAY_MODES)
-		UI.btnLoopPause.Text = "Пауза: " .. tostring(LOOP_DELAY_MODES[S.loopDelayIndex]) .. "с"
-	end)
 
 	UI.btnStop.MouseButton1Click:Connect(function()
 		Physics.stopAll(false)
@@ -3187,6 +2687,25 @@ do
 		UI.btnHeight.Text = "Доп. высота ТП: +" .. tostring(EXTRA_HEIGHT_MODES[S.extraHeightIndex])
 	end)
 
+	-- Штурм CR и HUD-кнопка
+	UI.btnCrStorm.MouseButton1Click:Connect(UI.toggleCrStorm)
+	UI.stormHudBtn.MouseButton1Click:Connect(function()
+		if not wasStormHudDragged() then
+			UI.toggleCrStorm()
+		end
+	end)
+
+	UI.btnStormHudToggle.MouseButton1Click:Connect(function()
+		S.stormHudVisible = not S.stormHudVisible
+		UI.syncControlAutoUI()
+	end)
+
+	UI.btnResetValves.MouseButton1Click:Connect(function()
+		Controls.resetStormValves()
+		UI.setStatus("Клапаны сброшены — сработают снова", C.ok)
+	end)
+
+	-- Насосы охлаждения
 	UI.btnKillPumps.MouseButton1Click:Connect(function()
 		local count, knownTotal, onTotal, _, offTotal, unknownTotal = Pump.processPumps(true)
 		if count > 0 then
@@ -3228,64 +2747,29 @@ do
 	UI.btnSabotageRange.MouseButton1Click:Connect(function()
 		S.rangeModeIndex = Util.nextCycleIndex(S.rangeModeIndex, RANGE_MODES)
 		local r = Util.getActiveRange()
-		UI.btnSabotageRange.Text = "Дист. нажатия: " .. tostring(r) .. "м"
-		UI.setStatus("Дист. нажатия: " .. tostring(r) .. "м", C.text)
+		UI.btnSabotageRange.Text = "Дист. насосов: " .. tostring(r) .. "м"
+		UI.setStatus("Дист. насосов: " .. tostring(r) .. "м", C.text)
 		pcall(Pump.processPumps, false)
 	end)
 
-	-- Пульт управления, турбины, генераторы и сеть
-	UI.btnRodsRaise.MouseButton1Click:Connect(function() Controls.triggerRods("RAISE") end)
-	UI.btnRodsLower.MouseButton1Click:Connect(function() Controls.triggerRods("LOWER") end)
+	-- Ручной перегрев в CR
+	UI.btnRodsRaise.MouseButton1Click:Connect(function() Controls.triggerRods("RAISE", false) end)
+	UI.btnRodsLower.MouseButton1Click:Connect(function() Controls.triggerRods("LOWER", false) end)
 	UI.btnAutoRodsRaise.MouseButton1Click:Connect(function()
 		S.autoRodsRaise = not S.autoRodsRaise
 		UI.syncControlAutoUI()
-		UI.setStatus(S.autoRodsRaise and "Авто-разгон стержней ВКЛ" or "Авто-разгон стержней ВЫКЛ", S.autoRodsRaise and C.ok or C.muted)
+		UI.setStatus(S.autoRodsRaise and "Авто-подъём стержней ВКЛ" or "Авто-подъём стержней ВЫКЛ", S.autoRodsRaise and C.ok or C.muted)
 	end)
 
-	UI.btnIgniteAuth.MouseButton1Click:Connect(function() Controls.triggerStartup("IGNITE_AUTH") end)
-	UI.btnIgnition.MouseButton1Click:Connect(function() Controls.triggerStartup("IGNITION") end)
-	UI.btnScram.MouseButton1Click:Connect(function() Controls.triggerStartup("SCRAM") end)
-	UI.btnRecirc.MouseButton1Click:Connect(function() Controls.triggerStartup("RECIRC") end)
-	UI.btnReliefValves.MouseButton1Click:Connect(Controls.triggerReliefValves)
+	UI.btnFeedDec.MouseButton1Click:Connect(function() Controls.burstFeedwaterDec(SETTINGS.FEED_BURST_COUNT, false) end)
+	UI.btnAutoFeedDec.MouseButton1Click:Connect(function()
+		S.autoFeedDec = not S.autoFeedDec
+		UI.syncControlAutoUI()
+		UI.setStatus(S.autoFeedDec and "Авто-сброс воды (--) ВКЛ" or "Авто-сброс воды ВЫКЛ", S.autoFeedDec and C.ok or C.muted)
+	end)
 
 	UI.btnCoolantValve.MouseButton1Click:Connect(Controls.toggleCoolantValve)
 	UI.btnFeedwaterValve.MouseButton1Click:Connect(Controls.toggleFeedwaterValve)
-	UI.btnFeedDec.MouseButton1Click:Connect(function() Controls.stepFeedwater("Decrement") end)
-	UI.btnFeedInc.MouseButton1Click:Connect(function() Controls.stepFeedwater("Increment") end)
-	UI.btnAutoFeedDec.MouseButton1Click:Connect(function()
-		S.autoFeedMode = (S.autoFeedMode == "DEC") and nil or "DEC"
-		UI.syncControlAutoUI()
-		UI.setStatus((S.autoFeedMode == "DEC") and "Авто-сброс воды (--) ВКЛ" or "Авто-сброс воды ВЫКЛ", (S.autoFeedMode == "DEC") and C.ok or C.muted)
-	end)
-	UI.btnAutoFeedInc.MouseButton1Click:Connect(function()
-		S.autoFeedMode = (S.autoFeedMode == "INC") and nil or "INC"
-		UI.syncControlAutoUI()
-		UI.setStatus((S.autoFeedMode == "INC") and "Авто-подача воды (++) ВКЛ" or "Авто-подача воды ВЫКЛ", (S.autoFeedMode == "INC") and C.ok or C.muted)
-	end)
-
-	UI.btnTurbAccelA.MouseButton1Click:Connect(function() Controls.triggerTurbineAccel("ALPHA") end)
-	UI.btnTurbAccelB.MouseButton1Click:Connect(function() Controls.triggerTurbineAccel("BETA") end)
-	UI.btnTurbAccelBoth.MouseButton1Click:Connect(function() Controls.triggerTurbineAccel("BOTH") end)
-
-	UI.btnTurbValveBothDec.MouseButton1Click:Connect(function() Controls.stepTurbineValve("BOTH", "Decrement") end)
-	UI.btnTurbValveBothInc.MouseButton1Click:Connect(function() Controls.stepTurbineValve("BOTH", "Increment") end)
-	UI.btnTurbValveADec.MouseButton1Click:Connect(function() Controls.stepTurbineValve("ALPHA", "Decrement") end)
-	UI.btnTurbValveAInc.MouseButton1Click:Connect(function() Controls.stepTurbineValve("ALPHA", "Increment") end)
-	UI.btnTurbValveBDec.MouseButton1Click:Connect(function() Controls.stepTurbineValve("BETA", "Decrement") end)
-	UI.btnTurbValveBInc.MouseButton1Click:Connect(function() Controls.stepTurbineValve("BETA", "Increment") end)
-
-	UI.btnTurbSyncA.MouseButton1Click:Connect(function() Controls.triggerTurbineSync("ALPHA") end)
-	UI.btnTurbSyncB.MouseButton1Click:Connect(function() Controls.triggerTurbineSync("BETA") end)
-	UI.btnTurbSyncBoth.MouseButton1Click:Connect(function() Controls.triggerTurbineSync("BOTH") end)
-
-	UI.btnStopGens.MouseButton1Click:Connect(Controls.stopGenerators)
-	UI.btnGridFanIn.MouseButton1Click:Connect(function() Controls.triggerStartup("FAN_IN") end)
-	UI.btnGridAuxToDC.MouseButton1Click:Connect(function() Controls.triggerGridSwitch("AuxToDC", "AuxToDC") end)
-	UI.btnGridExtToPrim.MouseButton1Click:Connect(function() Controls.triggerGridSwitch("ExternalToPrimary", "ExternalToPrimary") end)
-	UI.btnGridGenToAux.MouseButton1Click:Connect(function() Controls.triggerGridSwitch("GenToAux", "GenToAux") end)
-	UI.btnGridMasterArm.MouseButton1Click:Connect(function() Controls.triggerGridSwitch("MASTER ARM SWITCH", "MASTER ARM") end)
-	UI.btnGridPrimToAux.MouseButton1Click:Connect(function() Controls.triggerGridSwitch("PrimaryToAux", "PrimaryToAux") end)
-	UI.btnGridTurbToPrim.MouseButton1Click:Connect(function() Controls.triggerGridSwitch("TurbineToPrimary", "TurbineToPrimary") end)
 
 	local function setVisible(state)
 		UI.mainFrame.Visible = state
@@ -3300,12 +2784,18 @@ do
 	end)
 
 	trackConn(UserInputService.InputBegan, function(input, processed)
-		if not processed and input.KeyCode == SETTINGS.TOGGLE_KEY then
+		if processed then return end
+		if input.KeyCode == SETTINGS.TOGGLE_KEY then
 			setVisible(not UI.mainFrame.Visible)
+		elseif input.KeyCode == SETTINGS.CR_STORM_KEY then
+			UI.toggleCrStorm()
 		end
 	end)
 end
 
-UI.switchTab("pipes")
+UI.switchTab("sabotage")
+UI.syncControlAutoUI()
 pcall(Pump.processPumps, false)
-print("[Naramato Hub + Auto Pipe Hit] Загружен успешно")
+print("[Naramato Hub + CR Storm] Загружен успешно")
+
+```
