@@ -1,12 +1,3 @@
-Вырезал всю механику труб, авто-прицеливание и привязки к `VirtualInputManager` — скрипт стал заметно легче.
-
-**Что убрано и изменено:**
-
-* Удалены координаты 10 труб, циклы их обхода (`processPipe`, `startPipeList`), авто-атака (`autoAimAndFire`, `equipAnyTool`, `waitAlive`) и сервис `VirtualInputManager`.
-* Вкладка **«Трубы»** удалена — осталось 3 вкладки (**Саботаж**, **Точки**, **Чат**), и при запуске сразу открывается **«Саботаж»**.
-* Всё остальное сохранено без изменений: **Штурм CR** (`G` + кликабельная HUD-кнопка), насосы охлаждения, уход под пол (`-4.5`), телепорты по точкам (включая транспорт) и чат-переводчик.
-
-```lua
 -- Naramato Hub (Саботаж CR, Точки и Чат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
@@ -2797,5 +2788,3 @@ UI.switchTab("sabotage")
 UI.syncControlAutoUI()
 pcall(Pump.processPumps, false)
 print("[Naramato Hub + CR Storm] Загружен успешно")
-
-```
