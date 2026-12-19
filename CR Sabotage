@@ -1,4 +1,4 @@
--- CR Sabotage v6 AUTO (Одна кнопка АВТО ВСЁ + Авто-смерть от камер + Живой индикатор + ТП под пол + Анти-админ + Чат)
+-- CR Sabotage v6 AUTO (Потолок + Быстрый уход + Авто-смерть от камер + Живой индикатор + Анти-админ + Чат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -34,7 +34,7 @@ local MODES = {
 	{ id = "Fast0",  label = "Метод: Fast (0с)" },
 }
 
-local DEPTH_MODES = { 6.5, 8.0, 9.5 }
+local HEIGHT_MODES = { 7.5, 10.0, 13.0 }
 
 local ESCAPE_MODES = {
 	{ id = "OFF", label = "Уход: ВЫКЛ (врем.)" },
@@ -90,8 +90,9 @@ local S = {
 	autoAll = false,
 	modeIdx = 1,
 	depthIdx = 1,
-	tpUnderFloor = true,
-	underFloor = false,
+	hideMode = "CEILING", -- "CEILING" | "FLOOR"
+	tpHidden = true,
+	hiddenActive = false,
 	antiDetect = true,
 	antiAfk = true,
 	antiAdmin = true,
@@ -100,8 +101,9 @@ local S = {
 	guiLogMode = false,
 	respawning = false,
 	lastDetectAt = 0,
-	lastUnderPos = nil,
-	lastUnderLabel = nil,
+	lastHiddenPos = nil,
+	lastHiddenLabel = nil,
+	lastOffsetY = 0,
 	taskId = 0,
 	useRods = true,
 	useWater = true,
@@ -120,6 +122,7 @@ local S = {
 	adminChecked = setmetatable({}, { __mode = "k" }),
 	waterBusy = {},
 	loggedGui = {},
+	holdConn = nil,
 	noclipConn = nil,
 	savedCollide = setmetatable({}, { __mode = "k" }),
 	charParts = {},
@@ -209,18 +212,14 @@ local function scanForAdmins(dt)
 		if plr ~= player then
 			if isAdminByGroup(plr) then
 				warn("[CR Анти-админ] Обнаружен админ:", plr.Name)
-				if UI.statusLbl and UI.statusLbl.Parent then
-					UI.statusLbl.Text = "Админ: " .. plr.Name
-				end
+				if UI.statusLbl and UI.statusLbl.Parent then UI.statusLbl.Text = "Админ: " .. plr.Name end
 				return
 			end
 			local char = plr.Character
 			if char then
 				if isCharacterInvisible(char) then
 					warn("[CR Анти-админ] Невидимка:", plr.Name)
-					if UI.statusLbl and UI.statusLbl.Parent then
-						UI.statusLbl.Text = "Невидимка: " .. plr.Name
-					end
+					if UI.statusLbl and UI.statusLbl.Parent then UI.statusLbl.Text = "Невидимка: " .. plr.Name end
 					return
 				end
 				local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -232,9 +231,7 @@ local function scanForAdmins(dt)
 						S.flyTimers[plr] = (S.flyTimers[plr] or 0) + dt
 						if S.flyTimers[plr] >= 1.2 then
 							warn("[CR Анти-админ] Полёт:", plr.Name)
-							if UI.statusLbl and UI.statusLbl.Parent then
-								UI.statusLbl.Text = "Полёт: " .. plr.Name
-							end
+							if UI.statusLbl and UI.statusLbl.Parent then UI.statusLbl.Text = "Полёт: " .. plr.Name end
 							return
 						end
 					else
@@ -249,7 +246,7 @@ local function scanForAdmins(dt)
 end
 
 --------------------------------------------------------------------
--- КЭШ ЧАСТЕЙ ПЕРСОНАЖА И НОУКЛИП
+-- КЭШ ЧАСТЕЙ ПЕРСОНАЖА И БЫСТРЫЙ НОУКЛИП
 --------------------------------------------------------------------
 local function hookCharacter(char)
 	for _, c in ipairs(charConns) do if c.Connected then c:Disconnect() end end
@@ -265,7 +262,7 @@ local function hookCharacter(char)
 			S.charParts[d] = true
 		elseif d:IsA("Highlight") and d.Enabled then
 			if S.guiLogMode then print("[CR Анти-скан Лог] Highlight:", d:GetFullName()) end
-			if S.antiDetect and S.underFloor and not S.respawning and triggerAutoKillAndResume then
+			if S.antiDetect and S.hiddenActive and not S.respawning and triggerAutoKillAndResume then
 				triggerAutoKillAndResume("Highlight")
 			end
 		end
@@ -637,7 +634,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -80, 1, 0)
 title.Position = UDim2.new(0, 26, 0, 0)
 title.BackgroundTransparency = 1
-title.Text = "CR SABOTAGE v6 AUTO"
+title.Text = "CR SABOTAGE v6 CEILING"
 title.TextColor3 = C.text
 title.Font = Enum.Font.GothamBold
 title.TextSize = 12
@@ -691,14 +688,14 @@ secFloor.TextSize = 10
 secFloor.TextXAlignment = Enum.TextXAlignment.Left
 secFloor.Parent = UI.frame
 
-UI.floorBtn      = makeBtn(UI.frame, "Под пол [H]: ВЫКЛ",           UDim2.new(0.62, -12, 0, 28), UDim2.new(0, 10, 0, 168), C.card, C.text)
-UI.depthBtn      = makeBtn(UI.frame, "Глуб: -6.5м",                 UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
-UI.tpModeBtn     = makeBtn(UI.frame, "ТП сразу под пол: ВКЛ",       UDim2.new(0.72, -12, 0, 24), UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
-UI.chatBtn       = makeBtn(UI.frame, "Чат",                         UDim2.new(0.28, -12, 0, 24), UDim2.new(0.72, 2, 0, 200), C.card, C.green)
-UI.antiDetectBtn = makeBtn(UI.frame, "Анти-скан (Смерть): ВКЛ",     UDim2.new(0.74, -12, 0, 26), UDim2.new(0, 10, 0, 228), C.orangeBg, C.orange)
-UI.guiLogBtn     = makeBtn(UI.frame, "Лог",                         UDim2.new(0.26, -12, 0, 26), UDim2.new(0.74, 2, 0, 228), C.card, C.muted)
-UI.antiAfkBtn    = makeBtn(UI.frame, "Анти-АФК: ВКЛ",               UDim2.new(0.54, -12, 0, 26), UDim2.new(0, 10, 0, 258), C.greenBg, C.green)
-UI.escapeBtn     = makeBtn(UI.frame, "Уход: ВЫКЛ (врем.)",          UDim2.new(0.46, -12, 0, 26), UDim2.new(0.54, 2, 0, 258), C.card, C.muted)
+UI.floorBtn      = makeBtn(UI.frame, "Потолок [H]: ВЫКЛ",        UDim2.new(0.62, -12, 0, 28), UDim2.new(0, 10, 0, 168), C.card, C.text)
+UI.depthBtn      = makeBtn(UI.frame, "Выс: +7.5м",               UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
+UI.tpModeBtn     = makeBtn(UI.frame, "Режим: ПОТОЛОК",           UDim2.new(0.72, -12, 0, 24), UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
+UI.chatBtn       = makeBtn(UI.frame, "Чат",                      UDim2.new(0.28, -12, 0, 24), UDim2.new(0.72, 2, 0, 200), C.card, C.green)
+UI.antiDetectBtn = makeBtn(UI.frame, "Анти-скан (Смерть): ВКЛ",  UDim2.new(0.74, -12, 0, 26), UDim2.new(0, 10, 0, 228), C.orangeBg, C.orange)
+UI.guiLogBtn     = makeBtn(UI.frame, "Лог",                      UDim2.new(0.26, -12, 0, 26), UDim2.new(0.74, 2, 0, 228), C.card, C.muted)
+UI.antiAfkBtn    = makeBtn(UI.frame, "Анти-АФК: ВКЛ",            UDim2.new(0.54, -12, 0, 26), UDim2.new(0, 10, 0, 258), C.greenBg, C.green)
+UI.escapeBtn     = makeBtn(UI.frame, "Уход: ВЫКЛ (врем.)",       UDim2.new(0.46, -12, 0, 26), UDim2.new(0.54, 2, 0, 258), C.card, C.muted)
 UI.antiAdminBtn  = makeBtn(UI.frame, "Анти-админ (Невидимка/Полёт): ВКЛ", UDim2.new(1, -20, 0, 26), UDim2.new(0, 10, 0, 288), C.redBg, C.red)
 for _, b in ipairs({UI.floorBtn, UI.depthBtn, UI.tpModeBtn, UI.chatBtn, UI.antiDetectBtn, UI.guiLogBtn, UI.antiAfkBtn, UI.escapeBtn, UI.antiAdminBtn}) do
 	b.TextSize = 10; stroke(b, C.stroke, 0.45)
@@ -708,7 +705,7 @@ local secTp = Instance.new("TextLabel")
 secTp.Size = UDim2.new(1, -20, 0, 14)
 secTp.Position = UDim2.new(0, 10, 0, 320)
 secTp.BackgroundTransparency = 1
-secTp.Text = "Телепорты (сразу под пульт):"
+secTp.Text = "Телепорты (быстро в укрытие):"
 secTp.TextColor3 = C.muted
 secTp.Font = Enum.Font.GothamBold
 secTp.TextSize = 10
@@ -1032,7 +1029,7 @@ end
 Chat.hook()
 
 --------------------------------------------------------------------
--- УПРАВЛЕНИЕ ТЕЛЕПОРТОМ, АВТОМАТОМ И ЗАЩИТОЙ
+-- УПРАВЛЕНИЕ ПОТОЛКОМ / ПОЛОМ, АВТОМАТОМ И ЗАЩИТОЙ
 --------------------------------------------------------------------
 local function syncUI(liveText)
 	if S.escaping then
@@ -1064,12 +1061,13 @@ local function syncUI(liveText)
 	UI.mainBtn.TextColor3 = S.active and C.orange or C.text
 	UI.mainStroke.Color = S.active and C.orange or C.stroke
 
-	UI.floorBtn.Text = S.underFloor and "Под пол [H]: ВКЛ" or "Под пол [H]: ВЫКЛ"
-	UI.floorBtn.BackgroundColor3 = S.underFloor and C.greenBg or C.card; UI.floorBtn.TextColor3 = S.underFloor and C.green or C.text
+	local isCeiling = (S.hideMode == "CEILING")
+	UI.floorBtn.Text = S.hiddenActive and (isCeiling and "Потолок [H]: ВКЛ" or "Под пол [H]: ВКЛ") or (isCeiling and "Потолок [H]: ВЫКЛ" or "Под пол [H]: ВЫКЛ")
+	UI.floorBtn.BackgroundColor3 = S.hiddenActive and C.greenBg or C.card; UI.floorBtn.TextColor3 = S.hiddenActive and C.green or C.text
 
-	UI.depthBtn.Text = string.format("Глуб: -%.1fм", DEPTH_MODES[S.depthIdx])
-	UI.tpModeBtn.Text = S.tpUnderFloor and "ТП сразу под пол: ВКЛ" or "ТП сразу под пол: ВЫКЛ"
-	UI.tpModeBtn.BackgroundColor3 = S.tpUnderFloor and C.blueBg or C.card; UI.tpModeBtn.TextColor3 = S.tpUnderFloor and C.blue or C.muted
+	UI.depthBtn.Text = string.format(isCeiling and "Выс: +%.1fм" or "Глуб: -%.1fм", HEIGHT_MODES[S.depthIdx])
+	UI.tpModeBtn.Text = isCeiling and "Режим: ПОТОЛОК" or "Режим: ПОД ПОЛ"
+	UI.tpModeBtn.BackgroundColor3 = isCeiling and C.blueBg or C.orangeBg; UI.tpModeBtn.TextColor3 = isCeiling and C.blue or C.orange
 
 	UI.chatBtn.BackgroundColor3 = UI.chatFrame.Visible and C.greenBg or C.card
 	UI.chatBtn.TextColor3 = UI.chatFrame.Visible and C.green or C.text
@@ -1097,53 +1095,69 @@ local function syncUI(liveText)
 end
 
 local function stopMovement(liftBack)
-	local wasUnder = S.underFloor
-	S.underFloor = false; S.respawning = false; S.taskId = S.taskId + 1
+	local wasHidden = S.hiddenActive
+	local offY = S.lastOffsetY
+	S.hiddenActive = false; S.respawning = false; S.taskId = S.taskId + 1
+	if S.holdConn then S.holdConn:Disconnect(); S.holdConn = nil end
 	setNoClip(false)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if hum then hum.PlatformStand = false end
-	if wasUnder and liftBack and hrp then
-		moveChar(hrp.Position + Vector3.new(0, DEPTH_MODES[S.depthIdx] + 1.5, 0), nil)
+	if wasHidden and liftBack and hrp and offY ~= 0 then
+		moveChar(hrp.Position - Vector3.new(0, offY, 0), nil)
 	end
+	S.lastOffsetY = 0
 	syncUI(nil)
 end
 
-local function holdUnderPosition(hiddenPos, label)
+local function holdHiddenPosition(hiddenPos, label, offsetY)
 	stopMovement(false)
 	local myId = S.taskId
-	S.underFloor = true; S.lastUnderPos = hiddenPos; S.lastUnderLabel = label
-	setNoClip(true); syncUI(nil)
-	local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	S.hiddenActive = true
+	S.lastHiddenPos = hiddenPos
+	S.lastHiddenLabel = label
+	S.lastOffsetY = offsetY or 0
+	setNoClip(true)
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local yaw = 0
 	if hrp then local _, y = hrp.CFrame:ToEulerAnglesYXZ(); yaw = y end
-	UI.statusLbl.Text = "Под полом: " .. label
+	if hum then hum.PlatformStand = true end
+	moveChar(hiddenPos, yaw)
+	syncUI(nil)
+	UI.statusLbl.Text = (S.hideMode == "CEILING" and "На потолке: " or "Под полом: ") .. label
 
-	task.spawn(function()
-		while S.alive and S.taskId == myId and S.underFloor do
-			local c = player.Character
-			local h = c and c:FindFirstChildOfClass("Humanoid")
-			local r = c and c:FindFirstChild("HumanoidRootPart")
-			if not c or not h or not r or h.Health <= 0 then break end
-			h.PlatformStand = true
-			moveChar(hiddenPos, yaw)
-			RunService.Heartbeat:Wait()
+	S.holdConn = RunService.Stepped:Connect(function()
+		if not S.alive or S.taskId ~= myId or not S.hiddenActive then
+			if S.holdConn then S.holdConn:Disconnect(); S.holdConn = nil end
+			return
 		end
-		if S.taskId == myId then
-			S.underFloor = false; setNoClip(false)
-			local h = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-			if h then h.PlatformStand = false end
+		local c = player.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		local r = c and c:FindFirstChild("HumanoidRootPart")
+		if not c or not h or not r or h.Health <= 0 then
+			S.hiddenActive = false
+			if S.holdConn then S.holdConn:Disconnect(); S.holdConn = nil end
+			setNoClip(false)
 			syncUI(nil)
+			return
 		end
+		h.PlatformStand = true
+		r.CFrame = CFrame.new(hiddenPos) * CFrame.Angles(0, yaw, 0)
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.AssemblyAngularVelocity = Vector3.zero
 	end)
 end
 
 triggerAutoKillAndResume = function(reason)
-	if not S.alive or not S.antiDetect or not S.underFloor or S.respawning then return end
+	if not S.alive or not S.antiDetect or not S.hiddenActive or S.respawning then return end
 	if (tick() - S.lastDetectAt) < 5.0 then return end
-	local resumePos, resumeLabel, resumeActive = S.lastUnderPos, S.lastUnderLabel or "позиция", S.active
-	S.lastDetectAt = tick(); S.respawning = true; S.underFloor = false; S.active = false; S.taskId = S.taskId + 1
+	local resumePos, resumeLabel, resumeActive, resumeOff = S.lastHiddenPos, S.lastHiddenLabel or "позиция", S.active, S.lastOffsetY
+	S.lastDetectAt = tick(); S.respawning = true; S.hiddenActive = false; S.active = false; S.taskId = S.taskId + 1
+	if S.holdConn then S.holdConn:Disconnect(); S.holdConn = nil end
 	local myId = S.taskId; syncUI(nil)
 	UI.statusLbl.Text = "Камера (" .. tostring(reason) .. ")! Авто-смерть..."
 
@@ -1166,10 +1180,10 @@ triggerAutoKillAndResume = function(reason)
 			UI.statusLbl.Text = "Авто-смерть: жду респавн..."; task.wait(0.2)
 		end
 		if not S.alive or S.taskId ~= myId then S.respawning = false; syncUI(nil); return end
-		task.wait(1.4)
+		task.wait(1.2)
 		if resumePos then pcall(function() player:RequestStreamAroundAsync(resumePos, 3) end) end
 		S.respawning = false; S.lastDetectAt = tick(); S.active = resumeActive
-		if resumePos then holdUnderPosition(resumePos, resumeLabel) else syncUI(nil) end
+		if resumePos then holdHiddenPosition(resumePos, resumeLabel, resumeOff) else syncUI(nil) end
 	end)
 end
 
@@ -1195,7 +1209,7 @@ local function hasCameraName(nameLow)
 end
 
 local function scanCamerasInWorkspace()
-	if not S.antiDetect or not S.underFloor or S.respawning then return end
+	if not S.antiDetect or not S.hiddenActive or S.respawning then return end
 	local myPos = getMyPos()
 	if not myPos then return end
 
@@ -1230,7 +1244,7 @@ end
 local function scanPlayerGuiForAlert()
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return end
-	local needScan = (S.antiDetect and S.underFloor and not S.respawning)
+	local needScan = (S.antiDetect and S.hiddenActive and not S.respawning)
 	if not needScan and not S.guiLogMode then return end
 	for _, obj in ipairs(pg:GetDescendants()) do
 		if obj:IsA("TextLabel") and not obj:IsDescendantOf(gui) then
@@ -1249,34 +1263,39 @@ local function scanPlayerGuiForAlert()
 	end
 end
 
-local function toggleUnderFloorHere()
-	if S.underFloor then stopMovement(true); UI.statusLbl.Text = "Возврат на пол"; return end
+local function computeOffsetY(isPrompt)
+	local mag = HEIGHT_MODES[S.depthIdx]
+	if S.hideMode == "CEILING" then
+		return isPrompt and math.min(mag, 8.5) or mag
+	else
+		return -(isPrompt and math.min(mag, 7.0) or mag)
+	end
+end
+
+local function toggleHiddenHere()
+	if S.hiddenActive then stopMovement(true); UI.statusLbl.Text = "Возврат на уровень"; return end
 	local myPos = getMyPos()
 	if not myPos then return end
-	local depth = DEPTH_MODES[S.depthIdx]
-	holdUnderPosition(myPos - Vector3.new(0, depth, 0), string.format("-%.1fм", depth))
+	local offY = computeOffsetY(false)
+	holdHiddenPosition(myPos + Vector3.new(0, offY, 0), string.format("%s%.1fм", offY >= 0 and "+" or "", offY), offY)
 end
 
 local function teleportToTarget(label, fallbackPos, findPosFn)
 	stopMovement(false)
-	local myId, goUnder = S.taskId, S.tpUnderFloor
+	local myId, goHidden = S.taskId, S.tpHidden
 	task.spawn(function()
-		UI.statusLbl.Text = "Загрузка: " .. label .. "..."
+		UI.statusLbl.Text = "ТП: " .. label .. "..."
 		pcall(function() player:RequestStreamAroundAsync(fallbackPos, 3) end)
 		if not S.alive or S.taskId ~= myId then return end
 		local exactPos, isPrompt = findPosFn()
 		local basePos = exactPos or fallbackPos
-		local depth = DEPTH_MODES[S.depthIdx]
-		if goUnder then
-			local yOff = isPrompt and math.min(depth, 7.0) or depth
-			holdUnderPosition(Vector3.new(basePos.X, basePos.Y - yOff, basePos.Z), label)
+		if goHidden then
+			local offY = computeOffsetY(isPrompt)
+			holdHiddenPosition(Vector3.new(basePos.X, basePos.Y + offY, basePos.Z), label, offY)
 		else
 			local dest = isPrompt and (basePos + Vector3.new(0, 1.5, 0)) or basePos
-			local started = tick()
-			while S.alive and S.taskId == myId and (tick() - started) < 3.5 do
-				moveChar(dest, nil); task.wait(0.08)
-			end
-			if S.alive and S.taskId == myId then UI.statusLbl.Text = "На месте: " .. label end
+			moveChar(dest, nil)
+			UI.statusLbl.Text = "На месте: " .. label
 		end
 	end)
 end
@@ -1364,7 +1383,8 @@ local function runStep()
 		end
 	end
 
-	UI.statusLbl.Text = string.format("%s%s • Сраб: %d", rDist and string.format("Стерж: %.1fм", rDist) or "Стерж: —", S.underFloor and " [под полом]" or "", S.triggers)
+	local tagHide = S.hiddenActive and (S.hideMode == "CEILING" and " [потолок]" or " [под полом]") or ""
+	UI.statusLbl.Text = string.format("%s%s • Сраб: %d", rDist and string.format("Стерж: %.1fм", rDist) or "Стерж: —", tagHide, S.triggers)
 	return (#doing > 0) and table.concat(doing, " ") or nil
 end
 
@@ -1389,11 +1409,11 @@ local function toggleAutoAll()
 	S.antiDetect = true
 	S.useRods, S.useWater, S.useValves, S.usePumps = true, true, true, true
 	table.clear(S.valvesDone); S.valvesCount = 0
-	if S.tpUnderFloor and not S.underFloor then
-		toggleUnderFloorHere()
+	if S.tpHidden and not S.hiddenActive then
+		toggleHiddenHere()
 	end
 	syncUI(nil)
-	UI.statusLbl.Text = "АВТО ВСЁ + АНТИ-СКАН ВКЛ"
+	UI.statusLbl.Text = "АВТО ВСЁ + ПОТОЛОК + АНТИ-СКАН"
 end
 
 local function cleanup()
@@ -1416,9 +1436,12 @@ UI.fRods.MouseButton1Click:Connect(function() S.useRods = not S.useRods; syncUI(
 UI.fWater.MouseButton1Click:Connect(function() S.useWater = not S.useWater; syncUI(nil) end)
 UI.fValves.MouseButton1Click:Connect(function() S.useValves = not S.useValves; syncUI(nil) end)
 UI.fPumps.MouseButton1Click:Connect(function() S.usePumps = not S.usePumps; syncUI(nil) end)
-UI.floorBtn.MouseButton1Click:Connect(toggleUnderFloorHere)
-UI.depthBtn.MouseButton1Click:Connect(function() S.depthIdx = (S.depthIdx % #DEPTH_MODES) + 1; syncUI(nil) end)
-UI.tpModeBtn.MouseButton1Click:Connect(function() S.tpUnderFloor = not S.tpUnderFloor; syncUI(nil) end)
+UI.floorBtn.MouseButton1Click:Connect(toggleHiddenHere)
+UI.depthBtn.MouseButton1Click:Connect(function() S.depthIdx = (S.depthIdx % #HEIGHT_MODES) + 1; syncUI(nil) end)
+UI.tpModeBtn.MouseButton1Click:Connect(function()
+	S.hideMode = (S.hideMode == "CEILING") and "FLOOR" or "CEILING"
+	if S.hiddenActive then toggleHiddenHere(); toggleHiddenHere() else syncUI(nil) end
+end)
 UI.chatBtn.MouseButton1Click:Connect(function() UI.chatFrame.Visible = not UI.chatFrame.Visible; syncUI(nil) end)
 UI.chatCloseBtn.MouseButton1Click:Connect(function() UI.chatFrame.Visible = false; syncUI(nil) end)
 UI.chatTransBtn.MouseButton1Click:Connect(function() S.translateEnabled = not S.translateEnabled; syncUI(nil) end)
@@ -1454,7 +1477,7 @@ UI.closeBtn.MouseButton1Click:Connect(cleanup)
 track(UserInputService.InputBegan, function(inp, gp)
 	if gp then return end
 	if inp.KeyCode == TOGGLE_KEY then toggleActive()
-	elseif inp.KeyCode == FLOOR_KEY then toggleUnderFloorHere()
+	elseif inp.KeyCode == FLOOR_KEY then toggleHiddenHere()
 	elseif inp.KeyCode == AUTO_ALL_KEY then toggleAutoAll() end
 end)
 
@@ -1473,7 +1496,7 @@ end)
 
 task.spawn(function()
 	while S.alive and gui.Parent do
-		if (S.antiDetect and S.underFloor and not S.respawning) or S.guiLogMode then
+		if (S.antiDetect and S.hiddenActive and not S.respawning) or S.guiLogMode then
 			pcall(scanPlayerGuiForAlert)
 			pcall(scanCamerasInWorkspace)
 			task.wait(0.20)
@@ -1491,4 +1514,4 @@ task.spawn(function()
 end)
 
 syncUI(nil)
-print("[CR Sabotage v6 AUTO] Загружен (Авто-смерть от камер активна, авто-выход снят)")
+print("[CR Sabotage v6 CEILING] Загружен (Потолок + быстрый уход + авто-смерть от камер)")
