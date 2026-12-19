@@ -1,4 +1,4 @@
--- CR Sabotage v6 AUTO (Быстрый стелс-автомат + Глубоко под пол + Авто-смерть от камер + Анти-админ + Чат)
+-- CR Sabotage v6 AUTO (Итоговый: Стелс-автомат + -7.5/-9/-10.5м + Авто-смерть от камер + Анти-админ + Чат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -34,7 +34,7 @@ local MODES = {
 	{ id = "Hold",   label = "Метод: Hold (0.5с)" },
 }
 
-local DEPTH_MODES = { 12.0, 16.0, 22.0 }
+local DEPTH_MODES = { 7.5, 9.0, 10.5 }
 
 local ESCAPE_MODES = {
 	{ id = "OFF", label = "Уход: ВЫКЛ (врем.)" },
@@ -438,7 +438,7 @@ local function firePrompt(pp, onDone)
 		local trigConn = pp.Triggered:Connect(function() fired = true; S.triggers = S.triggers + 1 end)
 		pcall(function()
 			pp.RequiresLineOfSight = false
-			if orig.dist < 20 then pp.MaxActivationDistance = 20 end
+			if orig.dist < 16 then pp.MaxActivationDistance = 16 end
 			if mode == "Fast0" then
 				pp.HoldDuration = 0
 				if type(fireproximityprompt) == "function" then pcall(fireproximityprompt, pp)
@@ -475,7 +475,7 @@ local function burstWaterPump(valve, key)
 	local pp = getPath(valve, "Prompt", "Decrement")
 	local target = cd or pp
 	local d = target and distTo(target)
-	if not target or not d or d > 17.5 then return false end
+	if not target or not d or d > 13.5 then return false end
 	S.waterBusy[key] = true
 	task.spawn(function()
 		for _ = 1, 3 do
@@ -627,7 +627,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -80, 1, 0)
 title.Position = UDim2.new(0, 26, 0, 0)
 title.BackgroundTransparency = 1
-title.Text = "CR SABOTAGE v6 STEALTH"
+title.Text = "CR SABOTAGE v6 AUTO"
 title.TextColor3 = C.text
 title.Font = Enum.Font.GothamBold
 title.TextSize = 12
@@ -682,7 +682,7 @@ secFloor.TextXAlignment = Enum.TextXAlignment.Left
 secFloor.Parent = UI.frame
 
 UI.floorBtn      = makeBtn(UI.frame, "Под пол [H]: ВЫКЛ",        UDim2.new(0.62, -12, 0, 28), UDim2.new(0, 10, 0, 168), C.card, C.text)
-UI.depthBtn      = makeBtn(UI.frame, "Глуб: -12.0м",             UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
+UI.depthBtn      = makeBtn(UI.frame, "Глуб: -7.5м",              UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
 UI.tpModeBtn     = makeBtn(UI.frame, "ТП сразу под пол: ВКЛ",    UDim2.new(0.72, -12, 0, 24), UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
 UI.chatBtn       = makeBtn(UI.frame, "Чат",                      UDim2.new(0.28, -12, 0, 24), UDim2.new(0.72, 2, 0, 200), C.card, C.green)
 UI.antiDetectBtn = makeBtn(UI.frame, "Анти-скан (Смерть): ВКЛ",  UDim2.new(0.74, -12, 0, 26), UDim2.new(0, 10, 0, 228), C.orangeBg, C.orange)
@@ -1274,7 +1274,7 @@ local function teleportToTarget(label, fallbackPos, findPosFn)
 		local basePos = exactPos or fallbackPos
 		local depth = DEPTH_MODES[S.depthIdx]
 		if goUnder then
-			local yOff = isPrompt and math.min(depth, 11.5) or depth
+			local yOff = isPrompt and math.min(depth, 7.5) or depth
 			holdUnderPosition(Vector3.new(basePos.X, basePos.Y - yOff, basePos.Z), label, yOff)
 		else
 			local dest = isPrompt and (basePos + Vector3.new(0, 1.5, 0)) or basePos
@@ -1322,7 +1322,7 @@ local function updatePumpIndicator(triggerPumps, cooldownSec)
 		if st == "ON" then
 			onCount = onCount + 1
 			local d = distTo(pp)
-			if triggerPumps and d and d <= 18.0 and not S.inFlight[pp] and (now - (S.pumpCooldown[pp] or 0)) > cd then
+			if triggerPumps and d and d <= 13.5 and not S.inFlight[pp] and (now - (S.pumpCooldown[pp] or 0)) > cd then
 				S.pumpCooldown[pp] = now; hitCount = hitCount + 1
 				firePrompt(pp, function() S.pumpCooldown[pp] = tick() end)
 			end
@@ -1346,7 +1346,7 @@ local function runStep()
 
 	local rods = getPath(ctrl, "Reactor", "ControlRods", "Activate", "DownPrompt")
 	local rDist = rods and distTo(rods)
-	if S.useRods and rods and rods.Enabled and rDist and rDist <= 16.5 and (not S.autoAll or S.stealthWave == 2) then
+	if S.useRods and rods and rods.Enabled and rDist and rDist <= 13.5 and (not S.autoAll or S.stealthWave == 2) then
 		table.insert(doing, "Стерж+")
 		firePrompt(rods)
 	end
@@ -1366,7 +1366,7 @@ local function runStep()
 			local pp = v.pp
 			if pp and pp.Enabled and not S.valvesDone[pp] then
 				local d = distTo(pp)
-				if d and d <= 17.0 then
+				if d and d <= 13.5 then
 					table.insert(doing, v.tag)
 					firePrompt(pp, function(ok)
 						if ok and not S.valvesDone[pp] then S.valvesDone[pp] = true; S.valvesCount = S.valvesCount + 1 end
@@ -1505,4 +1505,4 @@ task.spawn(function()
 end)
 
 syncUI(nil)
-print("[CR Sabotage v6 STEALTH] Загружен (быстрый стелс-автомат + -12/-16/-22м + авто-смерть)")
+print("[CR Sabotage v6 AUTO] Загружен (Итоговый: стелс-автомат + -7.5/-9/-10.5м + авто-смерть)")
