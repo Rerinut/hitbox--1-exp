@@ -1,4 +1,4 @@
--- CR Sabotage v5 (Пульт CR + Охлаждение + ТП под пол + Анти-скан + Анти-кик + Анти-админ)
+-- CR Sabotage v5 Safe (Пульт CR + Охлаждение + ТП под пол + Анти-скан + Анти-админ без хуков)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
@@ -36,7 +36,6 @@ local DEPTH_MODES = { 4.5, 5.5, 6.5 }
 
 local ESCAPE_MODES = {
 	{ id = "OFF",    label = "Уход: ВЫКЛ" },
-	{ id = "KICK",   label = "Уход: Кик" },
 	{ id = "REJOIN", label = "Уход: Rejoin" },
 	{ id = "HOP",    label = "Уход: Смена" },
 }
@@ -95,9 +94,9 @@ local S = {
 	tpUnderFloor = true,
 	underFloor = false,
 	antiDetect = false,
-	antiKick = true,
+	antiAfk = true,
 	antiAdmin = true,
-	escapeIdx = 2, -- По умолчанию при срабатывании Анти-админа: Кик (отключение)
+	escapeIdx = 3, -- Безопасный уход: Смена сервера (без клиентского Kick)
 	escaping = false,
 	guiLogMode = false,
 	respawning = false,
@@ -154,92 +153,28 @@ local UI = {}
 local triggerAutoKillAndResume -- forward declaration
 
 --------------------------------------------------------------------
--- АНТИ-КИК (ХУК КЛИЕНТСКОГО KICK + АНТИ-АФК + УХОД)
+-- БЕЗОПАСНАЯ ЗАЩИТА (БЕЗ __namecall / hookfunction)
 --------------------------------------------------------------------
-env._CRAntiKickEnabled = S.antiKick
-env._CRBlockedKicks = env._CRBlockedKicks or 0
-
-local function installClientKickHooks()
-	if env._CRAntiKickHooked then
-		return env._CRAntiKickSupported == true
-	end
-	env._CRAntiKickHooked = true
-	local hookedAny = false
-
-	local wrap = (type(newcclosure) == "function") and newcclosure or function(f) return f end
-	local isInternal = (type(checkcaller) == "function") and checkcaller or function() return false end
-
-	if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
-		local ok = pcall(function()
-			local oldNamecall
-			oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
-				local method = getnamecallmethod()
-				if env._CRAntiKickEnabled and not isInternal() and self == player and (method == "Kick" or method == "kick") then
-					env._CRBlockedKicks = (env._CRBlockedKicks or 0) + 1
-					warn("[CR Анти-кик] Заблокирован клиентский :Kick():", ...)
-					return nil
-				end
-				return oldNamecall(self, ...)
-			end))
-		end)
-		if ok then hookedAny = true end
-	end
-
-	if type(hookfunction) == "function" then
-		local ok = pcall(function()
-			local oldKick
-			oldKick = hookfunction(player.Kick, wrap(function(self, ...)
-				if env._CRAntiKickEnabled and not isInternal() and self == player then
-					env._CRBlockedKicks = (env._CRBlockedKicks or 0) + 1
-					warn("[CR Анти-кик] Заблокирован player.Kick():", ...)
-					return nil
-				end
-				return oldKick(self, ...)
-			end))
-		end)
-		if ok then hookedAny = true end
-	end
-
-	env._CRAntiKickSupported = hookedAny
-	return hookedAny
-end
-
-local hookSupported = installClientKickHooks()
-
 track(player.Idled, function()
-	if not S.antiKick then return end
+	if not S.antiAfk then return end
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new())
 	end)
 end)
 
-local function runKickEscape(reason, forceDisconnect)
+local function runEscape(reason)
 	if S.escaping then return end
 	local mode = ESCAPE_MODES[S.escapeIdx].id
-	if mode == "OFF" then
-		if not forceDisconnect then return end
-		mode = "KICK"
-	end
+	if mode == "OFF" then return end
 
 	S.escaping = true
 	if UI.statusLbl and UI.statusLbl.Parent then
 		UI.statusLbl.Text = tostring(reason) .. " → " .. mode
 	end
-	warn("[CR Защита] Сработал уход:", reason, "режим:", mode)
+	warn("[CR Защита] Уход:", reason, "режим:", mode)
 
 	task.spawn(function()
-		if mode == "KICK" then
-			-- Временный обход своего хука, чтобы точно разорвать соединение
-			local oldAnti = env._CRAntiKickEnabled
-			env._CRAntiKickEnabled = false
-			pcall(function()
-				player:Kick("CR Sabotage: " .. tostring(reason))
-			end)
-			env._CRAntiKickEnabled = oldAnti
-			return
-		end
-
 		local ok, err = pcall(function()
 			if mode == "REJOIN" and game.JobId ~= "" then
 				TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
@@ -256,11 +191,11 @@ local function runKickEscape(reason, forceDisconnect)
 end
 
 track(GuiService.ErrorMessageChanged, function()
-	if S.escapeIdx > 2 and not S.escaping then
+	if S.escapeIdx > 1 and not S.escaping then
 		local msg = ""
 		pcall(function() msg = GuiService:GetErrorMessage() end)
 		if msg and msg ~= "" then
-			runKickEscape("Сервер-кик", false)
+			runEscape("Отключение")
 		end
 	end
 end)
@@ -271,8 +206,8 @@ pcall(function()
 	overlay = overlay and overlay:FindFirstChild("promptOverlay")
 	if overlay then
 		track(overlay.ChildAdded, function(child)
-			if child.Name == "ErrorPrompt" and S.escapeIdx > 2 and not S.escaping then
-				runKickEscape("ErrorPrompt", false)
+			if child.Name == "ErrorPrompt" and S.escapeIdx > 1 and not S.escaping then
+				runEscape("ErrorPrompt")
 			end
 		end)
 	end
@@ -331,21 +266,18 @@ local function scanForAdmins(dt)
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= player then
-			-- 1. Проверка ранга в группе
 			if isAdminByGroup(plr) then
-				runKickEscape("Админ: " .. plr.Name .. " (ранг)", true)
+				runEscape("Админ: " .. plr.Name)
 				return
 			end
 
 			local char = plr.Character
 			if char then
-				-- 2. Проверка прозрачности (режим наблюдателя)
 				if isCharacterInvisible(char) then
-					runKickEscape("Невидимка: " .. plr.Name, true)
+					runEscape("Невидимка: " .. plr.Name)
 					return
 				end
 
-				-- 3. Проверка зависания / полёта высоко над полом
 				local hrp = char:FindFirstChild("HumanoidRootPart")
 				local hum = char:FindFirstChildOfClass("Humanoid")
 				if hrp and hum and hum.Health > 0 and not hum.SeatPart then
@@ -355,7 +287,7 @@ local function scanForAdmins(dt)
 					if not hit and velY < 3.5 then
 						S.flyTimers[plr] = (S.flyTimers[plr] or 0) + dt
 						if S.flyTimers[plr] >= 1.2 then
-							runKickEscape("Полёт: " .. plr.Name, true)
+							runEscape("Полёт: " .. plr.Name)
 							return
 						end
 					else
@@ -783,14 +715,12 @@ local function makeBtn(parent, txt, size, pos, bg, txtCol)
 	return b
 end
 
--- Свёрнутая капсула
 UI.pill = makeBtn(gui, "CR Штурм: ВЫКЛ", UDim2.new(0, 162, 0, 32), UDim2.new(0, 16, 1, -52), C.bg, C.muted)
 UI.pill.Visible = false
 UI.pillStroke = stroke(UI.pill, C.stroke, 0.3)
 corner(UI.pill, 16)
 local wasPillDragged = makeDraggable(UI.pill, UI.pill)
 
--- Основное мини-окно
 UI.frame = Instance.new("Frame")
 UI.frame.Size = UDim2.new(0, 266, 0, 428)
 UI.frame.Position = UDim2.new(0, 16, 0.14, 0)
@@ -820,7 +750,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -80, 1, 0)
 title.Position = UDim2.new(0, 26, 0, 0)
 title.BackgroundTransparency = 1
-title.Text = "CR SABOTAGE v5"
+title.Text = "CR SABOTAGE v5 SAFE"
 title.TextColor3 = C.text
 title.Font = Enum.Font.GothamBold
 title.TextSize = 12
@@ -839,7 +769,7 @@ UI.statusLbl = Instance.new("TextLabel")
 UI.statusLbl.Size = UDim2.new(1, -20, 0, 16)
 UI.statusLbl.Position = UDim2.new(0, 10, 0, 70)
 UI.statusLbl.BackgroundTransparency = 1
-UI.statusLbl.Text = hookSupported and "Анти-админ + Анти-кик ВКЛ" or "Анти-админ ВКЛ (хук недоступен)"
+UI.statusLbl.Text = "Safe Mode • Анти-админ ВКЛ"
 UI.statusLbl.TextColor3 = C.muted
 UI.statusLbl.Font = Enum.Font.GothamMedium
 UI.statusLbl.TextSize = 10
@@ -879,10 +809,10 @@ UI.depthBtn      = makeBtn(UI.frame, "Глуб: -4.5м",             UDim2.new(0
 UI.tpModeBtn     = makeBtn(UI.frame, "ТП сразу под пол: ВКЛ",   UDim2.new(1, -20, 0, 24),    UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
 UI.antiDetectBtn = makeBtn(UI.frame, "Анти-скан (Сброс): ВЫКЛ", UDim2.new(0.74, -12, 0, 26), UDim2.new(0, 10, 0, 228), C.card, C.text)
 UI.guiLogBtn     = makeBtn(UI.frame, "Лог",                     UDim2.new(0.26, -12, 0, 26), UDim2.new(0.74, 2, 0, 228), C.card, C.muted)
-UI.antiKickBtn   = makeBtn(UI.frame, "Анти-кик: ВКЛ",           UDim2.new(0.54, -12, 0, 26), UDim2.new(0, 10, 0, 258), C.greenBg, C.green)
-UI.escapeBtn     = makeBtn(UI.frame, "Уход: Кик",               UDim2.new(0.46, -12, 0, 26), UDim2.new(0.54, 2, 0, 258), C.orangeBg, C.orange)
+UI.antiAfkBtn    = makeBtn(UI.frame, "Анти-АФК: ВКЛ",           UDim2.new(0.54, -12, 0, 26), UDim2.new(0, 10, 0, 258), C.greenBg, C.green)
+UI.escapeBtn     = makeBtn(UI.frame, "Уход: Смена",             UDim2.new(0.46, -12, 0, 26), UDim2.new(0.54, 2, 0, 258), C.orangeBg, C.orange)
 UI.antiAdminBtn  = makeBtn(UI.frame, "Анти-админ (Невидимка/Полёт): ВКЛ", UDim2.new(1, -20, 0, 26), UDim2.new(0, 10, 0, 288), C.redBg, C.red)
-for _, b in ipairs({UI.floorBtn, UI.depthBtn, UI.tpModeBtn, UI.antiDetectBtn, UI.guiLogBtn, UI.antiKickBtn, UI.escapeBtn, UI.antiAdminBtn}) do
+for _, b in ipairs({UI.floorBtn, UI.depthBtn, UI.tpModeBtn, UI.antiDetectBtn, UI.guiLogBtn, UI.antiAfkBtn, UI.escapeBtn, UI.antiAdminBtn}) do
 	b.TextSize = 10
 	stroke(b, C.stroke, 0.45)
 end
@@ -947,12 +877,9 @@ local function syncUI(liveText)
 	UI.guiLogBtn.BackgroundColor3 = S.guiLogMode and C.blueBg or C.card
 	UI.guiLogBtn.TextColor3 = S.guiLogMode and C.blue or C.muted
 
-	local blocked = env._CRBlockedKicks or 0
-	UI.antiKickBtn.Text = S.antiKick
-		and (blocked > 0 and ("Анти-кик: ВКЛ (" .. blocked .. ")") or "Анти-кик: ВКЛ")
-		or "Анти-кик: ВЫКЛ"
-	UI.antiKickBtn.BackgroundColor3 = S.antiKick and C.greenBg or C.card
-	UI.antiKickBtn.TextColor3 = S.antiKick and C.green or C.muted
+	UI.antiAfkBtn.Text = S.antiAfk and "Анти-АФК: ВКЛ" or "Анти-АФК: ВЫКЛ"
+	UI.antiAfkBtn.BackgroundColor3 = S.antiAfk and C.greenBg or C.card
+	UI.antiAfkBtn.TextColor3 = S.antiAfk and C.green or C.muted
 
 	UI.escapeBtn.Text = ESCAPE_MODES[S.escapeIdx].label
 	UI.escapeBtn.BackgroundColor3 = (S.escapeIdx > 1) and C.orangeBg or C.card
@@ -1170,7 +1097,7 @@ local function scanPlayerGuiForAlert()
 				if needVote and (string.find(low, MY_NAME_LOW, 1, true) or (#MY_DISP_LOW >= 3 and string.find(low, MY_DISP_LOW, 1, true))) then
 					for _, vk in ipairs(VOTEKICK_WORDS) do
 						if string.find(low, vk, 1, true) then
-							runKickEscape("Votekick", false)
+							runEscape("Votekick")
 							return
 						end
 					end
@@ -1386,7 +1313,6 @@ local function cleanup()
 	S.active = false
 	S.antiDetect = false
 	S.antiAdmin = false
-	env._CRAntiKickEnabled = false
 	stopMovement(false)
 	for _, c in ipairs(charConns) do if c.Connected then c:Disconnect() end end
 	for _, c in ipairs(conns) do if c.Connected then c:Disconnect() end end
@@ -1435,18 +1361,15 @@ UI.guiLogBtn.MouseButton1Click:Connect(function()
 	UI.statusLbl.Text = S.guiLogMode and "Лог GUI в F9: ВКЛ" or "Лог GUI: ВЫКЛ"
 end)
 
-UI.antiKickBtn.MouseButton1Click:Connect(function()
-	S.antiKick = not S.antiKick
-	env._CRAntiKickEnabled = S.antiKick
+UI.antiAfkBtn.MouseButton1Click:Connect(function()
+	S.antiAfk = not S.antiAfk
 	syncUI(nil)
-	UI.statusLbl.Text = S.antiKick
-		and (hookSupported and "Анти-кик + Анти-АФК ВКЛ" or "Анти-АФК ВКЛ (хук недоступен)")
-		or "Анти-кик ВЫКЛ"
+	UI.statusLbl.Text = S.antiAfk and "Анти-АФК ВКЛ" or "Анти-АФК ВЫКЛ"
 end)
 UI.escapeBtn.MouseButton1Click:Connect(function()
 	S.escapeIdx = (S.escapeIdx % #ESCAPE_MODES) + 1
 	syncUI(nil)
-	UI.statusLbl.Text = "При кике/админе: " .. ESCAPE_MODES[S.escapeIdx].label
+	UI.statusLbl.Text = "При угрозе: " .. ESCAPE_MODES[S.escapeIdx].label
 end)
 UI.antiAdminBtn.MouseButton1Click:Connect(function()
 	S.antiAdmin = not S.antiAdmin
@@ -1495,7 +1418,7 @@ task.spawn(function()
 				syncUI(live)
 			else
 				UI.statusLbl.Text = "Ошибка (см. F9)"
-				warn("[CR Sabotage v5]:", live)
+				warn("[CR Sabotage v5 Safe]:", live)
 			end
 			task.wait(0.14)
 		else
@@ -1533,4 +1456,4 @@ task.spawn(function()
 end)
 
 syncUI(nil)
-print("[CR Sabotage v5] Загружен | Анти-админ: ВКЛ | Хук анти-кика:", hookSupported)
+print("[CR Sabotage v5 Safe] Загружен | Без хуков метаметодов")
