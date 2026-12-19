@@ -1,9 +1,8 @@
--- CR Sabotage v6 AUTO (Одна кнопка АВТО ВСЁ + Авто-смерть от камер + Живой индикатор + ТП под пол + Анти-админ + Чат)
+-- CR Sabotage v6 AUTO (Одна кнопка АВТО ВСЁ + Живой индикатор + ТП под пол + Анти-админ + Чат)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
-local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -28,7 +27,6 @@ end
 local TOGGLE_KEY   = Enum.KeyCode.G
 local FLOOR_KEY    = Enum.KeyCode.H
 local AUTO_ALL_KEY = Enum.KeyCode.F
-local CAM_SCAN_DIST = 38
 
 local MODES = {
 	{ id = "Hold",   label = "Метод: Hold (0.5с)" },
@@ -39,9 +37,7 @@ local MODES = {
 local DEPTH_MODES = { 6.5, 8.0, 9.5 }
 
 local ESCAPE_MODES = {
-	{ id = "OFF",    label = "Уход: ВЫКЛ" },
-	{ id = "REJOIN", label = "Уход: Rejoin" },
-	{ id = "HOP",    label = "Уход: Смена" },
+	{ id = "OFF", label = "Уход: ВЫКЛ (врем.)" },
 }
 
 local ALPHA_MODES = { 0.22, 0.45, 0.08 }
@@ -49,21 +45,6 @@ local ALPHA_MODES = { 0.22, 0.45, 0.08 }
 local FALLBACKS = {
 	PUMPS = Vector3.new(-3415.85, 80.5, 5444.5),
 	CR    = Vector3.new(-3790.0, 80.5, 5745.0),
-}
-
-local DETECT_WORDS = {
-	"detected", "spotted", "scanned", "compromised", "exposed",
-	"intruder", "trespass", "surveillance", "camera scan", "security breach",
-	"обнаруж", "замечен", "засечен", "сканер", "раскрыт", "нарушител", "камера"
-}
-
-local CAM_NAME_WORDS = {
-	"camera", "cam", "cctv", "scanner", "scan", "turret", "sensor", "eye"
-}
-
-local VOTEKICK_WORDS = {
-	"votekick", "vote kick", "kick vote", "vote to kick",
-	"голосован", "выгнать", "исключ", "кикнуть", "кик "
 }
 
 local ADMIN_ROLE_WORDS = {
@@ -93,9 +74,6 @@ local function utf8Lower(str)
 	return (string.gsub(s, "[\208\209][\128-\191]", CYR_UPPER))
 end
 
-local MY_NAME_LOW = utf8Lower(player.Name)
-local MY_DISP_LOW = utf8Lower(player.DisplayName)
-
 local S = {
 	alive = true,
 	active = false,
@@ -104,14 +82,13 @@ local S = {
 	depthIdx = 1,
 	tpUnderFloor = true,
 	underFloor = false,
-	antiDetect = true,
+	antiDetect = false, -- временно отключено
 	antiAfk = true,
 	antiAdmin = true,
-	escapeIdx = 3,
+	escapeIdx = 1,
 	escaping = false,
 	guiLogMode = false,
 	respawning = false,
-	lastDetectAt = 0,
 	lastUnderPos = nil,
 	lastUnderLabel = nil,
 	taskId = 0,
@@ -164,10 +141,9 @@ end
 
 local UI = {}
 local Chat = {}
-local triggerAutoKillAndResume
 
 --------------------------------------------------------------------
--- БЕЗОПАСНАЯ ЗАЩИТА (БЕЗ __namecall / hookfunction)
+-- БЕЗОПАСНАЯ ЗАЩИТА (БЕЗ авто-выхода с сервера)
 --------------------------------------------------------------------
 track(player.Idled, function()
 	if not S.antiAfk then return end
@@ -175,56 +151,6 @@ track(player.Idled, function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new())
 	end)
-end)
-
-local function runEscape(reason)
-	if S.escaping then return end
-	local mode = ESCAPE_MODES[S.escapeIdx].id
-	if mode == "OFF" then return end
-
-	S.escaping = true
-	if UI.statusLbl and UI.statusLbl.Parent then
-		UI.statusLbl.Text = tostring(reason) .. " → " .. mode
-	end
-	warn("[CR Защита] Уход:", reason, "режим:", mode)
-
-	task.spawn(function()
-		local ok, err = pcall(function()
-			if mode == "REJOIN" and game.JobId ~= "" then
-				TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
-			else
-				TeleportService:Teleport(game.PlaceId, player)
-			end
-		end)
-		if not ok then
-			warn("[CR Защита] Ошибка телепорта:", err)
-			task.wait(2)
-			S.escaping = false
-		end
-	end)
-end
-
-track(GuiService.ErrorMessageChanged, function()
-	if S.escapeIdx > 1 and not S.escaping then
-		local msg = ""
-		pcall(function() msg = GuiService:GetErrorMessage() end)
-		if msg and msg ~= "" then
-			runEscape("Отключение")
-		end
-	end
-end)
-
-pcall(function()
-	local cg = game:GetService("CoreGui")
-	local overlay = cg:FindFirstChild("RobloxPromptGui")
-	overlay = overlay and overlay:FindFirstChild("promptOverlay")
-	if overlay then
-		track(overlay.ChildAdded, function(child)
-			if child.Name == "ErrorPrompt" and S.escapeIdx > 1 and not S.escaping then
-				runEscape("ErrorPrompt")
-			end
-		end)
-	end
 end)
 
 --------------------------------------------------------------------
@@ -270,13 +196,19 @@ local function scanForAdmins(dt)
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= player then
 			if isAdminByGroup(plr) then
-				runEscape("Админ: " .. plr.Name)
+				warn("[CR Анти-админ] Обнаружен админ:", plr.Name)
+				if UI.statusLbl and UI.statusLbl.Parent then
+					UI.statusLbl.Text = "Админ: " .. plr.Name
+				end
 				return
 			end
 			local char = plr.Character
 			if char then
 				if isCharacterInvisible(char) then
-					runEscape("Невидимка: " .. plr.Name)
+					warn("[CR Анти-админ] Невидимка:", plr.Name)
+					if UI.statusLbl and UI.statusLbl.Parent then
+						UI.statusLbl.Text = "Невидимка: " .. plr.Name
+					end
 					return
 				end
 				local hrp = char:FindFirstChild("HumanoidRootPart")
@@ -287,7 +219,10 @@ local function scanForAdmins(dt)
 					if not hit and math.abs(hrp.AssemblyLinearVelocity.Y) < 3.5 then
 						S.flyTimers[plr] = (S.flyTimers[plr] or 0) + dt
 						if S.flyTimers[plr] >= 1.2 then
-							runEscape("Полёт: " .. plr.Name)
+							warn("[CR Анти-админ] Полёт:", plr.Name)
+							if UI.statusLbl and UI.statusLbl.Parent then
+								UI.statusLbl.Text = "Полёт: " .. plr.Name
+							end
 							return
 						end
 					else
@@ -316,11 +251,8 @@ local function hookCharacter(char)
 	table.insert(charConns, char.DescendantAdded:Connect(function(d)
 		if d:IsA("BasePart") then
 			S.charParts[d] = true
-		elseif d:IsA("Highlight") and d.Enabled then
-			if S.guiLogMode then print("[CR Анти-скан Лог] Highlight:", d:GetFullName()) end
-			if S.antiDetect and S.underFloor and not S.respawning and triggerAutoKillAndResume then
-				triggerAutoKillAndResume("Highlight")
-			end
+		elseif d:IsA("Highlight") and d.Enabled and S.guiLogMode then
+			print("[CR Лог] Highlight:", d:GetFullName())
 		end
 	end))
 	table.insert(charConns, char.DescendantRemoving:Connect(function(d)
@@ -744,14 +676,14 @@ secFloor.TextSize = 10
 secFloor.TextXAlignment = Enum.TextXAlignment.Left
 secFloor.Parent = UI.frame
 
-UI.floorBtn      = makeBtn(UI.frame, "Под пол [H]: ВЫКЛ",        UDim2.new(0.62, -12, 0, 28), UDim2.new(0, 10, 0, 168), C.card, C.text)
-UI.depthBtn      = makeBtn(UI.frame, "Глуб: -6.5м",              UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
-UI.tpModeBtn     = makeBtn(UI.frame, "ТП сразу под пол: ВКЛ",    UDim2.new(0.72, -12, 0, 24), UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
-UI.chatBtn       = makeBtn(UI.frame, "Чат",                      UDim2.new(0.28, -12, 0, 24), UDim2.new(0.72, 2, 0, 200), C.card, C.green)
-UI.antiDetectBtn = makeBtn(UI.frame, "Анти-скан (Смерть): ВКЛ",  UDim2.new(0.74, -12, 0, 26), UDim2.new(0, 10, 0, 228), C.orangeBg, C.orange)
-UI.guiLogBtn     = makeBtn(UI.frame, "Лог",                      UDim2.new(0.26, -12, 0, 26), UDim2.new(0.74, 2, 0, 228), C.card, C.muted)
-UI.antiAfkBtn    = makeBtn(UI.frame, "Анти-АФК: ВКЛ",            UDim2.new(0.54, -12, 0, 26), UDim2.new(0, 10, 0, 258), C.greenBg, C.green)
-UI.escapeBtn     = makeBtn(UI.frame, "Уход: Смена",              UDim2.new(0.46, -12, 0, 26), UDim2.new(0.54, 2, 0, 258), C.orangeBg, C.orange)
+UI.floorBtn      = makeBtn(UI.frame, "Под пол [H]: ВЫКЛ",           UDim2.new(0.62, -12, 0, 28), UDim2.new(0, 10, 0, 168), C.card, C.text)
+UI.depthBtn      = makeBtn(UI.frame, "Глуб: -6.5м",                 UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
+UI.tpModeBtn     = makeBtn(UI.frame, "ТП сразу под пол: ВКЛ",       UDim2.new(0.72, -12, 0, 24), UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
+UI.chatBtn       = makeBtn(UI.frame, "Чат",                         UDim2.new(0.28, -12, 0, 24), UDim2.new(0.72, 2, 0, 200), C.card, C.green)
+UI.antiDetectBtn = makeBtn(UI.frame, "Анти-скан: ВЫКЛ (врем.)",    UDim2.new(0.74, -12, 0, 26), UDim2.new(0, 10, 0, 228), C.card, C.muted)
+UI.guiLogBtn     = makeBtn(UI.frame, "Лог",                         UDim2.new(0.26, -12, 0, 26), UDim2.new(0.74, 2, 0, 228), C.card, C.muted)
+UI.antiAfkBtn    = makeBtn(UI.frame, "Анти-АФК: ВКЛ",               UDim2.new(0.54, -12, 0, 26), UDim2.new(0, 10, 0, 258), C.greenBg, C.green)
+UI.escapeBtn     = makeBtn(UI.frame, "Уход: ВЫКЛ (врем.)",          UDim2.new(0.46, -12, 0, 26), UDim2.new(0.54, 2, 0, 258), C.card, C.muted)
 UI.antiAdminBtn  = makeBtn(UI.frame, "Анти-админ (Невидимка/Полёт): ВКЛ", UDim2.new(1, -20, 0, 26), UDim2.new(0, 10, 0, 288), C.redBg, C.red)
 for _, b in ipairs({UI.floorBtn, UI.depthBtn, UI.tpModeBtn, UI.chatBtn, UI.antiDetectBtn, UI.guiLogBtn, UI.antiAfkBtn, UI.escapeBtn, UI.antiAdminBtn}) do
 	b.TextSize = 10; stroke(b, C.stroke, 0.45)
@@ -864,7 +796,7 @@ local inPad = Instance.new("UIPadding"); inPad.PaddingLeft = UDim.new(0, 6); inP
 UI.sendEnBtn = makeBtn(chatInputRow, "EN", UDim2.new(0, 38, 1, 0), UDim2.new(1, -38, 0, 0), C.greenBg, C.green)
 
 --------------------------------------------------------------------
--- ЧАТ И ПЕРЕВОДЧИК
+-- ЧАТ И ПЕРЕВОДЧИК (ИСПРАВЛЕННЫЙ)
 --------------------------------------------------------------------
 do
 	local items, recent, cache, inFlight = {}, {}, {}, {}
@@ -881,9 +813,19 @@ do
 		return (s:gsub("&quot;", '"'):gsub("&#39;", "'"):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&"))
 	end
 
+	local function urlEncode(str)
+		return (tostring(str or ""):gsub("([^%w%-_%.~])", function(c)
+			return string.format("%%%02X", string.byte(c))
+		end))
+	end
+
 	local function httpGet(url)
 		if type(httpReq) == "function" then
-			local ok, res = pcall(httpReq, { Url = url, Method = "GET" })
+			local ok, res = pcall(httpReq, {
+				Url = url,
+				Method = "GET",
+				Headers = { ["User-Agent"] = "Mozilla/5.0" }
+			})
 			if ok and type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" then
 				return res.Body
 			end
@@ -892,37 +834,76 @@ do
 		return (ok2 and type(body) == "string" and body ~= "") and body or nil
 	end
 
+	local function extractTranslation(data)
+		if type(data) ~= "table" then return nil end
+		-- Формат translate_a/single: [[[ "перевод", "исходник", ... ]], ...]
+		if type(data[1]) == "table" then
+			local parts = {}
+			for _, seg in ipairs(data[1]) do
+				if type(seg) == "table" and type(seg[1]) == "string" then
+					table.insert(parts, seg[1])
+				end
+			end
+			if #parts > 0 then return table.concat(parts, "") end
+		end
+		-- Формат translate_a/t: {"sentences":[{"trans":"..."}]} или [{"trans":"..."}]
+		if type(data.sentences) == "table" then
+			local parts = {}
+			for _, seg in ipairs(data.sentences) do
+				if type(seg) == "table" and type(seg.trans) == "string" then
+					table.insert(parts, seg.trans)
+				end
+			end
+			if #parts > 0 then return table.concat(parts, "") end
+		end
+		if type(data[1]) == "table" and type(data[1].trans) == "string" then
+			return data[1].trans
+		end
+		if type(data[1]) == "string" then
+			return data[1]
+		end
+		return nil
+	end
+
 	local function translate(text, sl, tl)
+		text = tostring(text or "")
+		if text == "" then return nil, "empty" end
 		local key = sl .. ">" .. tl .. ":" .. text
 		if cache[key] then return cache[key], nil end
 		if inFlight[key] then return nil, "busy" end
 		inFlight[key] = true
-		local q = HttpService:UrlEncode(text)
-		local hosts = {
-			"https://translate.googleapis.com/translate_a/single?client=gtx&sl=" .. sl .. "&tl=" .. tl .. "&dt=t&q=" .. q,
-			"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=" .. sl .. "&tl=" .. tl .. "&q=" .. q,
-		}
+
+		local q = urlEncode(text)
+		local sources = { sl }
+		if sl == "auto" then table.insert(sources, "en") end
+
 		local out, err = nil, "fail"
-		for _, url in ipairs(hosts) do
-			local raw = httpGet(url)
-			if raw then
-				local okJ, data = pcall(HttpService.JSONDecode, HttpService, raw)
-				if okJ and type(data) == "table" then
-					if type(data[1]) == "table" and type(data[1][1]) == "table" then
-						local parts = {}
-						for _, seg in ipairs(data[1]) do
-							if type(seg) == "table" and seg[1] then table.insert(parts, tostring(seg[1])) end
-						end
-						out = table.concat(parts, "")
-					elseif type(data[1]) == "string" then
-						out = data[1]
+		for _, srcLang in ipairs(sources) do
+			local hosts = {
+				"https://translate.googleapis.com/translate_a/single?client=gtx&sl=" .. srcLang .. "&tl=" .. tl .. "&dt=t&q=" .. q,
+				"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=" .. srcLang .. "&tl=" .. tl .. "&q=" .. q,
+			}
+			for _, url in ipairs(hosts) do
+				local raw = httpGet(url)
+				if raw then
+					local okJ, data = pcall(HttpService.JSONDecode, HttpService, raw)
+					if okJ then
+						out = extractTranslation(data)
+						if out and out ~= "" then break end
+						err = "parse"
+					else
+						err = "json"
 					end
-					if out and out ~= "" then break end
+				else
+					err = "net"
 				end
 			end
+			if out and out ~= "" then break end
 		end
+
 		inFlight[key] = nil
 		if out and out ~= "" then
+			out = unescapeHtml(out)
 			if cacheCount >= 300 then table.clear(cache); cacheCount = 0 end
 			cache[key] = out; cacheCount = cacheCount + 1
 			return out, nil
@@ -985,7 +966,7 @@ do
 				local tr, tErr = translate(text, "auto", "ru")
 				if not S.alive or not lbl or not lbl.Parent then return end
 				if tr and utf8Lower(tr) ~= utf8Lower(text) then
-					lbl.Text = base .. '\n<font color="#6EE7B7">↳ ' .. escapeRich(unescapeHtml(tr)) .. '</font>'
+					lbl.Text = base .. '\n<font color="#6EE7B7">↳ ' .. escapeRich(tr) .. '</font>'
 				elseif tick() >= nextErrAt then
 					nextErrAt = tick() + 25
 					lbl.Text = base .. '\n<font color="#FCA5A5">↳ [перевод: ' .. escapeRich(tErr) .. ']</font>'
@@ -1046,11 +1027,6 @@ local function syncUI(liveText)
 		UI.autoAllBtn.Text = "ЗАЩИТА: УХОД"
 		UI.autoAllBtn.BackgroundColor3 = C.redBg; UI.autoAllBtn.TextColor3 = C.red; UI.autoStroke.Color = C.red
 		UI.pill.Text = "ЗАЩИТА: УХОД"; UI.pill.TextColor3 = C.red; UI.pillStroke.Color = C.red
-	elseif S.respawning then
-		UI.statusDot.BackgroundColor3 = C.orange
-		UI.autoAllBtn.Text = "АНТИ-СКАН"
-		UI.autoAllBtn.BackgroundColor3 = C.orangeBg; UI.autoAllBtn.TextColor3 = C.orange; UI.autoStroke.Color = C.orange
-		UI.pill.Text = "АНТИ-СКАН"; UI.pill.TextColor3 = C.orange; UI.pillStroke.Color = C.orange
 	elseif S.autoAll then
 		UI.statusDot.BackgroundColor3 = C.green
 		UI.autoAllBtn.Text = liveText and ("АВТО: " .. liveText) or "АВТО ВСЁ [F]: ВКЛ"
@@ -1082,15 +1058,15 @@ local function syncUI(liveText)
 	UI.chatTransBtn.Text = S.translateEnabled and "RU:ВКЛ" or "RU:ВЫКЛ"
 	UI.chatTransBtn.TextColor3 = S.translateEnabled and C.green or C.muted
 
-	UI.antiDetectBtn.Text = S.antiDetect and "Анти-скан (Смерть): ВКЛ" or "Анти-скан (Смерть): ВЫКЛ"
-	UI.antiDetectBtn.BackgroundColor3 = S.antiDetect and C.orangeBg or C.card; UI.antiDetectBtn.TextColor3 = S.antiDetect and C.orange or C.text
+	UI.antiDetectBtn.Text = "Анти-скан: ВЫКЛ (врем.)"
+	UI.antiDetectBtn.BackgroundColor3 = C.card; UI.antiDetectBtn.TextColor3 = C.muted
 
 	UI.guiLogBtn.BackgroundColor3 = S.guiLogMode and C.blueBg or C.card; UI.guiLogBtn.TextColor3 = S.guiLogMode and C.blue or C.muted
 	UI.antiAfkBtn.Text = S.antiAfk and "Анти-АФК: ВКЛ" or "Анти-АФК: ВЫКЛ"
 	UI.antiAfkBtn.BackgroundColor3 = S.antiAfk and C.greenBg or C.card; UI.antiAfkBtn.TextColor3 = S.antiAfk and C.green or C.muted
 
 	UI.escapeBtn.Text = ESCAPE_MODES[S.escapeIdx].label
-	UI.escapeBtn.BackgroundColor3 = (S.escapeIdx > 1) and C.orangeBg or C.card; UI.escapeBtn.TextColor3 = (S.escapeIdx > 1) and C.orange or C.muted
+	UI.escapeBtn.BackgroundColor3 = C.card; UI.escapeBtn.TextColor3 = C.muted
 
 	UI.antiAdminBtn.Text = S.antiAdmin and "Анти-админ (Невидимка/Полёт): ВКЛ" or "Анти-админ (Невидимка/Полёт): ВЫКЛ"
 	UI.antiAdminBtn.BackgroundColor3 = S.antiAdmin and C.redBg or C.card; UI.antiAdminBtn.TextColor3 = S.antiAdmin and C.red or C.muted
@@ -1145,40 +1121,6 @@ local function holdUnderPosition(hiddenPos, label)
 	end)
 end
 
-triggerAutoKillAndResume = function(reason)
-	if not S.alive or not S.antiDetect or not S.underFloor or S.respawning then return end
-	if (tick() - S.lastDetectAt) < 5.0 then return end
-	local resumePos, resumeLabel, resumeActive = S.lastUnderPos, S.lastUnderLabel or "позиция", S.active
-	S.lastDetectAt = tick(); S.respawning = true; S.underFloor = false; S.active = false; S.taskId = S.taskId + 1
-	local myId = S.taskId; syncUI(nil)
-	UI.statusLbl.Text = "Камера (" .. tostring(reason) .. ")! Авто-смерть..."
-
-	task.spawn(function()
-		local oldChar = player.Character
-		local hrp = oldChar and oldChar:FindFirstChild("HumanoidRootPart")
-		local hum = oldChar and oldChar:FindFirstChildOfClass("Humanoid")
-		if hrp then pcall(function() hrp.CFrame = hrp.CFrame - Vector3.new(0, 180, 0); hrp.AssemblyLinearVelocity = Vector3.zero end) end
-		setNoClip(false)
-		if hum then hum.PlatformStand = false; hum.Health = 0 end
-		if oldChar then
-			task.wait(0.15)
-			local h = oldChar and oldChar:FindFirstChildOfClass("Humanoid")
-			if h and h.Health > 0 then pcall(function() oldChar:BreakJoints() end) end
-		end
-		local deadline = tick() + 25
-		while S.alive and S.taskId == myId and tick() < deadline do
-			local c = player.Character
-			if c and c ~= oldChar and c:FindFirstChild("HumanoidRootPart") and (c:FindFirstChildOfClass("Humanoid") or {Health=0}).Health > 0 then break end
-			UI.statusLbl.Text = "Авто-смерть: жду респавн..."; task.wait(0.2)
-		end
-		if not S.alive or S.taskId ~= myId then S.respawning = false; syncUI(nil); return end
-		task.wait(1.4)
-		if resumePos then pcall(function() player:RequestStreamAroundAsync(resumePos, 3) end) end
-		S.respawning = false; S.lastDetectAt = tick(); S.active = resumeActive
-		if resumePos then holdUnderPosition(resumePos, resumeLabel) else syncUI(nil) end
-	end)
-end
-
 local function isGuiActuallyVisible(obj, playerGui)
 	local cur = obj
 	while cur and cur ~= playerGui do
@@ -1193,66 +1135,16 @@ local function isGuiActuallyVisible(obj, playerGui)
 	return true
 end
 
-local function hasCameraName(nameLow)
-	for _, kw in ipairs(CAM_NAME_WORDS) do
-		if string.find(nameLow, kw, 1, true) then return true end
-	end
-	return false
-end
-
-local function scanCamerasInWorkspace()
-	if not S.antiDetect or not S.underFloor or S.respawning then return end
-	local myPos = getMyPos()
-	if not myPos then return end
-
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("Camera") or (obj:IsA("BasePart") and hasCameraName(utf8Lower(obj.Name))) then
-			local pos = obj:IsA("Camera") and obj.CFrame.Position or obj.Position
-			if (pos - myPos).Magnitude <= CAM_SCAN_DIST then
-				local parent = obj.Parent
-				local activeSignal = false
-				if parent then
-					for _, d in ipairs(parent:GetDescendants()) do
-						if d:IsA("Beam") and d.Enabled then
-							activeSignal = true
-						elseif (d:IsA("SpotLight") or d:IsA("SurfaceLight")) and d.Enabled then
-							local col = d.Color
-							if col.R > 0.55 and col.G < 0.45 then activeSignal = true end
-						elseif d:IsA("BasePart") and d.Material == Enum.Material.Neon then
-							local col = d.Color
-							if col.R > 0.65 and col.G < 0.35 then activeSignal = true end
-						end
-					end
-				end
-				if activeSignal then
-					triggerAutoKillAndResume("CamBeam")
-					return
-				end
-			end
-		end
-	end
-end
-
 local function scanPlayerGuiForAlert()
+	if not S.guiLogMode then return end
 	local pg = player:FindFirstChild("PlayerGui")
 	if not pg then return end
-	local needScan = (S.antiDetect and S.underFloor and not S.respawning)
-	local needVote = (S.escapeIdx > 1 and not S.escaping)
 	for _, obj in ipairs(pg:GetDescendants()) do
 		if obj:IsA("TextLabel") and not obj:IsDescendantOf(gui) then
 			local txt = obj.Text
 			if txt and #txt >= 4 and obj.TextTransparency < 0.85 and isGuiActuallyVisible(obj, pg) then
-				local low = utf8Lower(txt)
-				if S.guiLogMode then
-					local k = obj:GetFullName() .. "|" .. txt
-					if not S.loggedGui[k] then S.loggedGui[k] = true; print("[CR GUI-лог]", obj:GetFullName(), txt) end
-				end
-				if needVote and (low:find(MY_NAME_LOW, 1, true) or (#MY_DISP_LOW >= 3 and low:find(MY_DISP_LOW, 1, true))) then
-					for _, vk in ipairs(VOTEKICK_WORDS) do if low:find(vk, 1, true) then runEscape("Votekick"); return end end
-				end
-				if needScan then
-					for _, kw in ipairs(DETECT_WORDS) do if low:find(kw, 1, true) then triggerAutoKillAndResume(kw); return end end
-				end
+				local k = obj:GetFullName() .. "|" .. txt
+				if not S.loggedGui[k] then S.loggedGui[k] = true; print("[CR GUI-лог]", obj:GetFullName(), txt) end
 			end
 		end
 	end
@@ -1387,7 +1279,6 @@ local function toggleAutoAll()
 	if S.autoAll then
 		S.autoAll = false
 		S.active = false
-		S.antiDetect = false
 		stopMovement(true)
 		UI.statusLbl.Text = "АВТО ВЫКЛ • На поверхности"
 		return
@@ -1395,14 +1286,13 @@ local function toggleAutoAll()
 
 	S.autoAll = true
 	S.active = true
-	S.antiDetect = true
 	S.useRods, S.useWater, S.useValves, S.usePumps = true, true, true, true
 	table.clear(S.valvesDone); S.valvesCount = 0
 	if S.tpUnderFloor and not S.underFloor then
 		toggleUnderFloorHere()
 	end
 	syncUI(nil)
-	UI.statusLbl.Text = "АВТО ВСЁ + АНТИ-СКАН ВКЛ"
+	UI.statusLbl.Text = "АВТО ВСЁ ВКЛ (авто-смерть и уход сняты)"
 end
 
 local function cleanup()
@@ -1440,10 +1330,14 @@ UI.chatClearBtn.MouseButton1Click:Connect(Chat.clear)
 UI.ruInputBox.FocusLost:Connect(function(enter) if enter then Chat.sendRuAsEn() end end)
 UI.sendEnBtn.MouseButton1Click:Connect(Chat.sendRuAsEn)
 
-UI.antiDetectBtn.MouseButton1Click:Connect(function() S.antiDetect = not S.antiDetect; syncUI(nil) end)
+UI.antiDetectBtn.MouseButton1Click:Connect(function()
+	UI.statusLbl.Text = "Авто-смерть временно удалена"
+end)
 UI.guiLogBtn.MouseButton1Click:Connect(function() S.guiLogMode = not S.guiLogMode; table.clear(S.loggedGui); syncUI(nil) end)
 UI.antiAfkBtn.MouseButton1Click:Connect(function() S.antiAfk = not S.antiAfk; syncUI(nil) end)
-UI.escapeBtn.MouseButton1Click:Connect(function() S.escapeIdx = (S.escapeIdx % #ESCAPE_MODES) + 1; syncUI(nil) end)
+UI.escapeBtn.MouseButton1Click:Connect(function()
+	UI.statusLbl.Text = "Авто-выход временно удалён"
+end)
 UI.antiAdminBtn.MouseButton1Click:Connect(function() S.antiAdmin = not S.antiAdmin; table.clear(S.flyTimers); syncUI(nil) end)
 
 UI.tpPumpsBtn.MouseButton1Click:Connect(function() teleportToTarget("Охлаждение", FALLBACKS.PUMPS, findPumpsPos) end)
@@ -1482,11 +1376,12 @@ end)
 
 task.spawn(function()
 	while S.alive and gui.Parent do
-		if (S.antiDetect and S.underFloor and not S.respawning) or (S.escapeIdx > 1 and not S.escaping) or S.guiLogMode then
+		if S.guiLogMode then
 			pcall(scanPlayerGuiForAlert)
-			pcall(scanCamerasInWorkspace)
-			task.wait(0.20)
-		else task.wait(0.45) end
+			task.wait(0.25)
+		else
+			task.wait(0.50)
+		end
 	end
 end)
 
@@ -1498,4 +1393,4 @@ task.spawn(function()
 end)
 
 syncUI(nil)
-print("[CR Sabotage v6 AUTO] Загружен (Авто-смерть от камер активна)")
+print("[CR Sabotage v6 AUTO] Загружен (Авто-смерть и авто-выход временно отключены)")
