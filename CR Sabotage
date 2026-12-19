@@ -1,0 +1,547 @@
+-- CR Sabotage (Отдельный лёгкий скрипт для пункта управления)
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+while not player do
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	player = Players.LocalPlayer
+end
+
+-- Очистка прошлого запуска
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if type(env._CRSabotageCleanup) == "function" then
+	pcall(env._CRSabotageCleanup)
+end
+
+local TOGGLE_KEY = Enum.KeyCode.G
+local MODES = {
+	{ id = "Hold",   label = "Метод: Hold (0.5с)" },
+	{ id = "FirePP", label = "Метод: FirePP" },
+	{ id = "Fast0",  label = "Метод: Fast (0с)" },
+}
+
+local S = {
+	alive = true,
+	active = false,
+	modeIdx = 1,
+	useRods = true,
+	useWater = true,
+	useValves = true,
+	triggers = 0,
+	valvesCount = 0,
+	valvesDone = setmetatable({}, { __mode = "k" }),
+	inFlight = setmetatable({}, { __mode = "k" }),
+	origProps = setmetatable({}, { __mode = "k" }),
+	waterBusy = {},
+}
+
+local C = {
+	bg     = Color3.fromRGB(13, 14, 18),
+	card   = Color3.fromRGB(27, 29, 36),
+	stroke = Color3.fromRGB(54, 58, 70),
+	text   = Color3.fromRGB(240, 242, 247),
+	muted  = Color3.fromRGB(140, 146, 160),
+	green  = Color3.fromRGB(42, 196, 138),
+	greenBg= Color3.fromRGB(20, 62, 48),
+	orange = Color3.fromRGB(235, 142, 58),
+	red    = Color3.fromRGB(218, 72, 80),
+}
+
+local conns = {}
+local function track(sig, fn)
+	local c = sig:Connect(fn)
+	table.insert(conns, c)
+	return c
+end
+
+--------------------------------------------------------------------
+-- ПОИСК ОБЪЕКТОВ И НАЖАТИЯ (БЕЗ БАГОВ ПУТЕЙ)
+--------------------------------------------------------------------
+local function getPath(root, ...)
+	local cur = root
+	for _, name in ipairs({...}) do
+		if not cur then return nil end
+		cur = cur:FindFirstChild(name)
+	end
+	return cur
+end
+
+local function getWorldPos(inst)
+	local p = inst and inst.Parent
+	if not p then return nil end
+	if p:IsA("Attachment") then return p.WorldPosition end
+	if p:IsA("BasePart") then return p.Position end
+	if p:IsA("Model") then return p:GetPivot().Position end
+	return nil
+end
+
+local function getMyPos()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	return hrp and hrp.Position or nil
+end
+
+local function distTo(inst)
+	local myPos = getMyPos()
+	local p = getWorldPos(inst)
+	if not myPos or not p then return nil end
+	return (p - myPos).Magnitude
+end
+
+local function firePrompt(pp, onDone)
+	if not pp or not pp.Parent or not pp.Enabled or S.inFlight[pp] then
+		return false
+	end
+
+	S.inFlight[pp] = true
+	local orig = S.origProps[pp]
+	if not orig then
+		orig = {
+			hold = pp.HoldDuration,
+			los = pp.RequiresLineOfSight,
+			dist = pp.MaxActivationDistance,
+		}
+		S.origProps[pp] = orig
+	end
+
+	local mode = MODES[S.modeIdx].id
+	task.spawn(function()
+		local fired = false
+		local trigConn = pp.Triggered:Connect(function()
+			fired = true
+			S.triggers = S.triggers + 1
+		end)
+
+		pcall(function()
+			pp.RequiresLineOfSight = false
+			if orig.dist < 12 then
+				pp.MaxActivationDistance = 12
+			end
+
+			if mode == "Fast0" then
+				pp.HoldDuration = 0
+				task.wait()
+				if type(fireproximityprompt) == "function" then
+					pcall(fireproximityprompt, pp)
+				else
+					pp:InputHoldBegin()
+					task.wait(0.05)
+					pp:InputHoldEnd()
+				end
+				task.wait(0.08)
+
+			elseif mode == "FirePP" and type(fireproximityprompt) == "function" then
+				pp.HoldDuration = orig.hold
+				task.wait()
+				pcall(fireproximityprompt, pp)
+				task.wait(math.max(0.12, orig.hold + 0.05))
+
+			else
+				-- Режим Hold: честное удержание
+				pp.HoldDuration = orig.hold
+				task.wait()
+				pp:InputHoldBegin()
+				local waitFor = (orig.hold > 0.05) and (orig.hold + 0.12) or 0.06
+				local deadline = tick() + waitFor
+				while S.alive and not fired and tick() < deadline and pp.Parent do
+					task.wait(0.04)
+				end
+				pp:InputHoldEnd()
+				task.wait(0.05)
+			end
+		end)
+
+		if trigConn.Connected then
+			trigConn:Disconnect()
+		end
+
+		pcall(function()
+			if pp and pp.Parent then
+				pp.HoldDuration = orig.hold
+				pp.RequiresLineOfSight = orig.los
+				pp.MaxActivationDistance = orig.dist
+			end
+		end)
+
+		if onDone then
+			pcall(onDone, fired)
+		end
+
+		task.wait(0.10)
+		S.inFlight[pp] = nil
+	end)
+
+	return true
+end
+
+local function burstWaterPump(valve, key)
+	if not valve or S.waterBusy[key] then return false end
+	local decFolder = valve:FindFirstChild("Decrement")
+	local cd = decFolder and (decFolder:IsA("ClickDetector") and decFolder or decFolder:FindFirstChildOfClass("ClickDetector"))
+	local pp = getPath(valve, "Prompt", "Decrement")
+	local target = cd or pp
+	local d = target and distTo(target)
+	if not target or not d or d > 11.5 then
+		return false
+	end
+
+	S.waterBusy[key] = true
+	task.spawn(function()
+		for i = 1, 5 do
+			if not S.alive then break end
+			if cd and cd.Parent and type(fireclickdetector) == "function" then
+				pcall(fireclickdetector, cd)
+			end
+			if pp and pp.Parent and pp.Enabled then
+				if type(fireproximityprompt) == "function" then
+					pcall(fireproximityprompt, pp)
+				else
+					pcall(function()
+						pp:InputHoldBegin()
+						task.wait(0.02)
+						pp:InputHoldEnd()
+					end)
+				end
+			end
+			task.wait(0.03)
+		end
+		S.waterBusy[key] = nil
+	end)
+	return true
+end
+
+--------------------------------------------------------------------
+-- МИНИ-ИНТЕРФЕЙС (AXIOS DARK)
+--------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "CRSabotageMiniGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 9999
+gui.IgnoreGuiInset = true
+
+local mounted = false
+if type(gethui) == "function" then
+	local ok, h = pcall(gethui)
+	if ok and h then
+		local old = h:FindFirstChild(gui.Name)
+		if old then old:Destroy() end
+		mounted = pcall(function() gui.Parent = h end)
+	end
+end
+if not mounted then
+	pcall(function()
+		local cg = game:GetService("CoreGui")
+		local old = cg:FindFirstChild(gui.Name)
+		if old then old:Destroy() end
+		gui.Parent = cg
+		mounted = true
+	end)
+end
+if not mounted then
+	local pg = player:WaitForChild("PlayerGui")
+	local old = pg:FindFirstChild(gui.Name)
+	if old then old:Destroy() end
+	gui.Parent = pg
+end
+
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 8)
+	c.Parent = obj
+end
+
+local function stroke(obj, col, tr)
+	local s = Instance.new("UIStroke")
+	s.Color = col or C.stroke
+	s.Thickness = 1
+	s.Transparency = tr or 0.4
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
+end
+
+local function makeDraggable(handle, target)
+	local dragging, moved, dragged = false, 0, false
+	local dInput, dStart, sx, sy
+	track(handle.InputBegan, function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging, moved, dragged = true, 0, false
+			dInput, dStart = inp, inp.Position
+			local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+			sx = target.Position.X.Scale * vp.X + target.Position.X.Offset
+			sy = target.Position.Y.Scale * vp.Y + target.Position.Y.Offset
+		end
+	end)
+	track(UserInputService.InputChanged, function(inp)
+		if not dragging then return end
+		if inp.UserInputType == Enum.UserInputType.MouseMovement or inp == dInput then
+			local delta = inp.Position - dStart
+			moved = math.max(moved, delta.Magnitude)
+			if moved >= 4 then
+				local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+				target.Position = UDim2.new(0, math.clamp(sx + delta.X, 0, vp.X - 60), 0, math.clamp(sy + delta.Y, 0, vp.Y - 30))
+			end
+		end
+	end)
+	track(UserInputService.InputEnded, function(inp)
+		if dragging and (inp == dInput or inp.UserInputType == Enum.UserInputType.MouseButton1) then
+			dragged = (moved >= 6)
+			dragging, dInput = false, nil
+		end
+	end)
+	return function() return dragged end
+end
+
+local function makeBtn(parent, txt, size, pos, bg, txtCol)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	if pos then b.Position = pos end
+	b.BackgroundColor3 = bg or C.card
+	b.BorderSizePixel = 0
+	b.Text = txt
+	b.TextColor3 = txtCol or C.text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.AutoButtonColor = false
+	b.Parent = parent
+	corner(b, 8)
+	return b
+end
+
+-- Свёрнутая капсула
+local pill = makeBtn(gui, "CR Штурм: ВЫКЛ", UDim2.new(0, 148, 0, 32), UDim2.new(0, 16, 1, -52), C.bg, C.muted)
+pill.Visible = false
+local pillStroke = stroke(pill, C.stroke, 0.3)
+corner(pill, 16)
+local wasPillDragged = makeDraggable(pill, pill)
+
+-- Основное мини-окно
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 244, 0, 214)
+frame.Position = UDim2.new(0, 16, 0.35, 0)
+frame.BackgroundColor3 = C.bg
+frame.BackgroundTransparency = 0.08
+frame.BorderSizePixel = 0
+frame.Parent = gui
+corner(frame, 12)
+stroke(frame, C.stroke, 0.35)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 30)
+header.BackgroundTransparency = 1
+header.Active = true
+header.Parent = frame
+makeDraggable(header, frame)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -60, 1, 0)
+title.Position = UDim2.new(0, 12, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "CR SABOTAGE"
+title.TextColor3 = C.text
+title.Font = Enum.Font.GothamBold
+title.TextSize = 12
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local minBtn = makeBtn(header, "—", UDim2.new(0, 24, 0, 24), UDim2.new(1, -54, 0, 3), C.bg, C.muted)
+minBtn.BackgroundTransparency = 1
+local closeBtn = makeBtn(header, "✕", UDim2.new(0, 24, 0, 24), UDim2.new(1, -28, 0, 3), C.bg, C.muted)
+closeBtn.BackgroundTransparency = 1
+
+-- Главный тумблер
+local mainBtn = makeBtn(frame, "Штурм CR [G]: ВЫКЛ", UDim2.new(1, -20, 0, 34), UDim2.new(0, 10, 0, 34), C.card, C.text)
+local mainStroke = stroke(mainBtn, C.stroke, 0.35)
+
+-- Статус-строка
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -20, 0, 18)
+statusLbl.Position = UDim2.new(0, 10, 0, 72)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "Подойди к пульту • Сраб: 0"
+statusLbl.TextColor3 = C.muted
+statusLbl.Font = Enum.Font.GothamMedium
+statusLbl.TextSize = 10
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+statusLbl.Parent = frame
+
+-- Переключатель метода
+local modeBtn = makeBtn(frame, MODES[S.modeIdx].label, UDim2.new(1, -20, 0, 28), UDim2.new(0, 10, 0, 94), C.card, C.orange)
+stroke(modeBtn, C.stroke, 0.45)
+
+-- 3 фильтра: Стержни / Вода / Клапаны
+local fRods   = makeBtn(frame, "Стержни", UDim2.new(0.31, 0, 0, 26), UDim2.new(0, 10, 0, 128), C.greenBg, C.green)
+local fWater  = makeBtn(frame, "Вода --",  UDim2.new(0.31, 0, 0, 26), UDim2.new(0.345, 0, 0, 128), C.greenBg, C.green)
+local fValves = makeBtn(frame, "Клапаны", UDim2.new(0.31, 0, 0, 26), UDim2.new(0.69, -10, 0, 128), C.greenBg, C.green)
+stroke(fRods, C.stroke, 0.5)
+stroke(fWater, C.stroke, 0.5)
+stroke(fValves, C.stroke, 0.5)
+
+-- Нижний ряд: Сброс клапанов + Тест
+local resetBtn = makeBtn(frame, "Клапаны (0/2)", UDim2.new(0.5, -13, 0, 28), UDim2.new(0, 10, 0, 162), C.card, C.muted)
+local testBtn  = makeBtn(frame, "Удар сейчас",   UDim2.new(0.5, -13, 0, 28), UDim2.new(0.5, 3, 0, 162), C.card, C.text)
+stroke(resetBtn, C.stroke, 0.45)
+stroke(testBtn, C.stroke, 0.45)
+
+local function syncUI(liveText)
+	mainBtn.Text = S.active and (liveText and ("CR: " .. liveText) or "Штурм CR [G]: ВКЛ") or "Штурм CR [G]: ВЫКЛ"
+	mainBtn.BackgroundColor3 = S.active and C.greenBg or C.card
+	mainBtn.TextColor3 = S.active and (liveText and C.orange or C.green) or C.text
+	mainStroke.Color = S.active and (liveText and C.orange or C.green) or C.stroke
+
+	pill.Text = S.active and (liveText and ("CR: " .. liveText) or "CR Штурм: ВКЛ") or "CR Штурм: ВЫКЛ"
+	pill.TextColor3 = S.active and (liveText and C.orange or C.green) or C.muted
+	pillStroke.Color = S.active and C.green or C.stroke
+
+	fRods.BackgroundColor3   = S.useRods   and C.greenBg or C.card
+	fRods.TextColor3         = S.useRods   and C.green   or C.muted
+	fWater.BackgroundColor3  = S.useWater  and C.greenBg or C.card
+	fWater.TextColor3        = S.useWater  and C.green   or C.muted
+	fValves.BackgroundColor3 = S.useValves and C.greenBg or C.card
+	fValves.TextColor3       = S.useValves and C.green   or C.muted
+
+	resetBtn.Text = string.format("Сброс клап. (%d/2)", math.min(2, S.valvesCount))
+end
+
+local function runStep()
+	local ctrl = getPath(Workspace, "FacilitySystems", "Controls")
+	if not ctrl then
+		statusLbl.Text = "CR не прогружен • Сраб: " .. tostring(S.triggers)
+		return nil
+	end
+
+	local doing = {}
+
+	-- 1. Стержни управления (Raise = DownPrompt)
+	local rods = getPath(ctrl, "Reactor", "ControlRods", "Activate", "DownPrompt")
+	local rDist = rods and distTo(rods)
+	if S.useRods and rods and rods.Enabled and rDist and rDist <= 10.5 then
+		table.insert(doing, "Стержни+")
+		firePrompt(rods)
+	end
+
+	-- 2. Подача воды (FeedPump1 & 2 Decrement)
+	if S.useWater then
+		local fw = ctrl:FindFirstChild("Feedwater")
+		if fw then
+			local w1 = burstWaterPump(fw:FindFirstChild("FeedPump1Valve"), "p1")
+			local w2 = burstWaterPump(fw:FindFirstChild("FeedPump2Valve"), "p2")
+			if w1 or w2 then
+				table.insert(doing, "Вода--")
+			end
+		end
+	end
+
+	-- 3. Клапаны (по 1 разу за штурм)
+	if S.useValves then
+		local valves = {
+			{ pp = getPath(ctrl, "Coolant", "CoolantValves", "Main", "ProximityPrompt"), tag = "Охл" },
+			{ pp = getPath(ctrl, "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt"), tag = "Клап.Вод" },
+		}
+		for _, v in ipairs(valves) do
+			local pp = v.pp
+			if pp and pp.Enabled and not S.valvesDone[pp] then
+				local d = distTo(pp)
+				if d and d <= 11.0 then
+					table.insert(doing, v.tag)
+					firePrompt(pp, function(ok)
+						if ok and not S.valvesDone[pp] then
+							S.valvesDone[pp] = true
+							S.valvesCount = S.valvesCount + 1
+						end
+					end)
+				end
+			end
+		end
+	end
+
+	local distTxt = rDist and string.format("Стержни: %.1fм", rDist) or "Стержни: —"
+	statusLbl.Text = string.format("%s • Сраб: %d", distTxt, S.triggers)
+	return (#doing > 0) and table.concat(doing, " ") or nil
+end
+
+local function toggleActive()
+	S.active = not S.active
+	if S.active then
+		table.clear(S.valvesDone)
+		S.valvesCount = 0
+	end
+	syncUI(nil)
+end
+
+local function cleanup()
+	if not S.alive then return end
+	S.alive = false
+	S.active = false
+	for _, c in ipairs(conns) do
+		if c.Connected then c:Disconnect() end
+	end
+	table.clear(conns)
+	if gui and gui.Parent then gui:Destroy() end
+end
+env._CRSabotageCleanup = cleanup
+
+-- Кнопки
+mainBtn.MouseButton1Click:Connect(toggleActive)
+modeBtn.MouseButton1Click:Connect(function()
+	S.modeIdx = (S.modeIdx % #MODES) + 1
+	modeBtn.Text = MODES[S.modeIdx].label
+end)
+fRods.MouseButton1Click:Connect(function() S.useRods = not S.useRods; syncUI(nil) end)
+fWater.MouseButton1Click:Connect(function() S.useWater = not S.useWater; syncUI(nil) end)
+fValves.MouseButton1Click:Connect(function() S.useValves = not S.useValves; syncUI(nil) end)
+resetBtn.MouseButton1Click:Connect(function()
+	table.clear(S.valvesDone)
+	S.valvesCount = 0
+	syncUI(nil)
+end)
+testBtn.MouseButton1Click:Connect(function()
+	local live = runStep()
+	syncUI(live)
+end)
+
+minBtn.MouseButton1Click:Connect(function()
+	frame.Visible = false
+	pill.Visible = true
+end)
+pill.MouseButton1Click:Connect(function()
+	if not wasPillDragged() then
+		frame.Visible = true
+		pill.Visible = false
+	end
+end)
+closeBtn.MouseButton1Click:Connect(cleanup)
+
+track(UserInputService.InputBegan, function(inp, gp)
+	if not gp and inp.KeyCode == TOGGLE_KEY then
+		toggleActive()
+	end
+end)
+
+-- Главный цикл
+task.spawn(function()
+	while S.alive and gui.Parent do
+		if S.active then
+			local ok, live = pcall(runStep)
+			if ok then
+				syncUI(live)
+			else
+				statusLbl.Text = "Ошибка (см. F9)"
+				warn("[CR Sabotage]:", live)
+			end
+			task.wait(0.14)
+		else
+			task.wait(0.30)
+		end
+	end
+end)
+
+syncUI(nil)
+print("[CR Sabotage] Загружен")
