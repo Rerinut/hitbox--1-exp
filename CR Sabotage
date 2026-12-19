@@ -1,9 +1,10 @@
--- CR Sabotage (Отдельный лёгкий скрипт для пункта управления)
+-- CR Sabotage v2 (Пульт CR + Система охлаждения + Телепорты под пол)
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
@@ -20,40 +21,64 @@ if type(env._CRSabotageCleanup) == "function" then
 end
 
 local TOGGLE_KEY = Enum.KeyCode.G
+local FLOOR_KEY  = Enum.KeyCode.H
+
 local MODES = {
 	{ id = "Hold",   label = "Метод: Hold (0.5с)" },
 	{ id = "FirePP", label = "Метод: FirePP" },
 	{ id = "Fast0",  label = "Метод: Fast (0с)" },
 }
 
+local DEPTH_MODES = { 4.5, 5.5, 6.5 }
+
+local FALLBACKS = {
+	PUMPS = Vector3.new(-3415.85, 80.5, 5444.5),
+	CR    = Vector3.new(-3790.0, 80.5, 5745.0),
+}
+
 local S = {
 	alive = true,
 	active = false,
 	modeIdx = 1,
+	depthIdx = 1,
+	tpUnderFloor = true,
+	underFloor = false,
+	taskId = 0,
 	useRods = true,
 	useWater = true,
 	useValves = true,
+	usePumps = true,
 	triggers = 0,
 	valvesCount = 0,
 	valvesDone = setmetatable({}, { __mode = "k" }),
 	inFlight = setmetatable({}, { __mode = "k" }),
 	origProps = setmetatable({}, { __mode = "k" }),
+	pumpCooldown = setmetatable({}, { __mode = "k" }),
+	pumpCache = setmetatable({}, { __mode = "k" }),
 	waterBusy = {},
+	noclipConn = nil,
+	savedCollide = setmetatable({}, { __mode = "k" }),
+	charParts = {},
 }
 
 local C = {
-	bg     = Color3.fromRGB(13, 14, 18),
-	card   = Color3.fromRGB(27, 29, 36),
-	stroke = Color3.fromRGB(54, 58, 70),
-	text   = Color3.fromRGB(240, 242, 247),
-	muted  = Color3.fromRGB(140, 146, 160),
-	green  = Color3.fromRGB(42, 196, 138),
-	greenBg= Color3.fromRGB(20, 62, 48),
-	orange = Color3.fromRGB(235, 142, 58),
-	red    = Color3.fromRGB(218, 72, 80),
+	bg      = Color3.fromRGB(13, 14, 18),
+	card    = Color3.fromRGB(27, 29, 36),
+	stroke  = Color3.fromRGB(54, 58, 70),
+	text    = Color3.fromRGB(240, 242, 247),
+	muted   = Color3.fromRGB(140, 146, 160),
+	green   = Color3.fromRGB(42, 196, 138),
+	greenBg = Color3.fromRGB(20, 62, 48),
+	orange  = Color3.fromRGB(235, 142, 58),
+	blue    = Color3.fromRGB(72, 142, 242),
+	blueBg  = Color3.fromRGB(22, 40, 68),
+	red     = Color3.fromRGB(218, 72, 80),
+	redBg   = Color3.fromRGB(58, 24, 28),
+	dotGrey = Color3.fromRGB(115, 122, 138),
 }
 
 local conns = {}
+local charConns = {}
 local function track(sig, fn)
 	local c = sig:Connect(fn)
 	table.insert(conns, c)
@@ -61,7 +86,73 @@ local function track(sig, fn)
 end
 
 --------------------------------------------------------------------
--- ПОИСК ОБЪЕКТОВ И НАЖАТИЯ (БЕЗ БАГОВ ПУТЕЙ)
+-- КЭШ ЧАСТЕЙ ПЕРСОНАЖА И НОУКЛИП
+--------------------------------------------------------------------
+local function hookCharacter(char)
+	for _, c in ipairs(charConns) do
+		if c.Connected then c:Disconnect() end
+	end
+	table.clear(charConns)
+	table.clear(S.charParts)
+	if not char then return end
+
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then S.charParts[d] = true end
+	end
+	table.insert(charConns, char.DescendantAdded:Connect(function(d)
+		if d:IsA("BasePart") then S.charParts[d] = true end
+	end))
+	table.insert(charConns, char.DescendantRemoving:Connect(function(d)
+		S.charParts[d] = nil
+		S.savedCollide[d] = nil
+	end))
+end
+
+if player.Character then hookCharacter(player.Character) end
+track(player.CharacterAdded, hookCharacter)
+
+local function setNoClip(enabled)
+	if S.noclipConn then
+		S.noclipConn:Disconnect()
+		S.noclipConn = nil
+	end
+	if enabled then
+		S.noclipConn = RunService.Stepped:Connect(function()
+			if not S.alive then return end
+			for part in pairs(S.charParts) do
+				if not part.Parent then
+					S.charParts[part] = nil
+				elseif part.CanCollide then
+					S.savedCollide[part] = true
+					part.CanCollide = false
+				end
+			end
+		end)
+	else
+		for part in pairs(S.savedCollide) do
+			if part and part.Parent then
+				part.CanCollide = true
+			end
+		end
+		table.clear(S.savedCollide)
+	end
+end
+
+local function moveChar(destPos, yaw)
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum then return false end
+	if hum.Sit then hum.Sit = false end
+	local cf = yaw and (CFrame.new(destPos) * CFrame.Angles(0, yaw, 0)) or CFrame.new(destPos)
+	hrp.CFrame = cf
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	return true
+end
+
+--------------------------------------------------------------------
+-- ПОИСК ОБЪЕКТОВ, НАСОСОВ И НАЖАТИЯ
 --------------------------------------------------------------------
 local function getPath(root, ...)
 	local cur = root
@@ -81,6 +172,14 @@ local function getWorldPos(inst)
 	return nil
 end
 
+local function getInteractPart(inst)
+	local p = inst and inst.Parent
+	if not p then return nil end
+	if p:IsA("BasePart") then return p end
+	if p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then return p.Parent end
+	return nil
+end
+
 local function getMyPos()
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -92,6 +191,89 @@ local function distTo(inst)
 	local p = getWorldPos(inst)
 	if not myPos or not p then return nil end
 	return (p - myPos).Magnitude
+end
+
+local function classifyColor(col)
+	if col.G > 0.35 and col.G > col.R * 1.25 and col.G > col.B * 1.1 then
+		return "GREEN"
+	elseif col.R > 0.35 and col.R > col.G * 1.25 and col.R > col.B * 1.1 then
+		return "RED"
+	end
+	return nil
+end
+
+local function getPumpPrompts()
+	local coolant = getPath(Workspace, "FacilitySystems", "Controls", "Coolant")
+	if not coolant then return {} end
+	local list = {}
+	for _, name in ipairs({"CoolantAlpha", "CoolantBeta"}) do
+		local main = getPath(coolant, name, "Main")
+		local pp = main and (main:FindFirstChild("ProximityPrompt") or main:FindFirstChildWhichIsA("ProximityPrompt"))
+		if pp and pp:IsA("ProximityPrompt") then
+			table.insert(list, pp)
+		end
+	end
+	return list
+end
+
+local function getPumpState(prompt)
+	local btnPart = getInteractPart(prompt)
+	if btnPart then
+		local direct = classifyColor(btnPart.Color)
+		if direct == "GREEN" then return "ON" end
+		if direct == "RED" then return "OFF" end
+	end
+
+	local promptPos = getWorldPos(prompt)
+	local now = tick()
+	local entry = S.pumpCache[prompt]
+	local rebuild = not entry or (#entry.parts == 0 and (now - entry.time) > 5)
+	if not rebuild then
+		for _, obj in ipairs(entry.parts) do
+			if not obj or not obj.Parent then rebuild = true break end
+		end
+	end
+
+	if rebuild then
+		local parts, seen = {}, {}
+		local function addObj(obj)
+			if not seen[obj] then seen[obj] = true; table.insert(parts, obj) end
+		end
+		local model = (btnPart and btnPart.Parent) or prompt.Parent
+		if model and model ~= Workspace then
+			for _, obj in ipairs(model:GetDescendants()) do
+				if obj:IsA("BasePart") and obj.Size.Magnitude < 6 then
+					if not promptPos or (obj.Position - promptPos).Magnitude <= 4.5 then addObj(obj) end
+				elseif obj:IsA("Light") or obj:IsA("GuiObject") then
+					addObj(obj)
+				end
+			end
+		end
+		entry = { parts = parts, time = now }
+		S.pumpCache[prompt] = entry
+	end
+
+	local g, r = false, false
+	for _, obj in ipairs(entry.parts) do
+		if obj and obj.Parent then
+			local c = nil
+			if obj:IsA("BasePart") then
+				c = classifyColor(obj.Color)
+			elseif obj:IsA("Light") and obj.Enabled then
+				c = classifyColor(obj.Color)
+			elseif obj:IsA("GuiObject") and obj.Visible then
+				if obj.BackgroundTransparency < 0.85 then c = classifyColor(obj.BackgroundColor3) end
+				if not c and (obj:IsA("ImageLabel") or obj:IsA("ImageButton")) and obj.ImageTransparency < 0.85 then
+					c = classifyColor(obj.ImageColor3)
+				end
+			end
+			if c == "GREEN" then g = true elseif c == "RED" then r = true end
+		end
+	end
+
+	if g and not r then return "ON" end
+	if r and not g then return "OFF" end
+	return "UNKNOWN"
 end
 
 local function firePrompt(pp, onDone)
@@ -120,8 +302,8 @@ local function firePrompt(pp, onDone)
 
 		pcall(function()
 			pp.RequiresLineOfSight = false
-			if orig.dist < 12 then
-				pp.MaxActivationDistance = 12
+			if orig.dist < 14 then
+				pp.MaxActivationDistance = 14
 			end
 
 			if mode == "Fast0" then
@@ -143,7 +325,6 @@ local function firePrompt(pp, onDone)
 				task.wait(math.max(0.12, orig.hold + 0.05))
 
 			else
-				-- Режим Hold: честное удержание
 				pp.HoldDuration = orig.hold
 				task.wait()
 				pp:InputHoldBegin()
@@ -157,9 +338,7 @@ local function firePrompt(pp, onDone)
 			end
 		end)
 
-		if trigConn.Connected then
-			trigConn:Disconnect()
-		end
+		if trigConn.Connected then trigConn:Disconnect() end
 
 		pcall(function()
 			if pp and pp.Parent then
@@ -169,10 +348,7 @@ local function firePrompt(pp, onDone)
 			end
 		end)
 
-		if onDone then
-			pcall(onDone, fired)
-		end
-
+		if onDone then pcall(onDone, fired) end
 		task.wait(0.10)
 		S.inFlight[pp] = nil
 	end)
@@ -315,7 +491,7 @@ local function makeBtn(parent, txt, size, pos, bg, txtCol)
 end
 
 -- Свёрнутая капсула
-local pill = makeBtn(gui, "CR Штурм: ВЫКЛ", UDim2.new(0, 148, 0, 32), UDim2.new(0, 16, 1, -52), C.bg, C.muted)
+local pill = makeBtn(gui, "CR Штурм: ВЫКЛ", UDim2.new(0, 162, 0, 32), UDim2.new(0, 16, 1, -52), C.bg, C.muted)
 pill.Visible = false
 local pillStroke = stroke(pill, C.stroke, 0.3)
 corner(pill, 16)
@@ -323,8 +499,8 @@ local wasPillDragged = makeDraggable(pill, pill)
 
 -- Основное мини-окно
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 244, 0, 214)
-frame.Position = UDim2.new(0, 16, 0.35, 0)
+frame.Size = UDim2.new(0, 266, 0, 326)
+frame.Position = UDim2.new(0, 16, 0.24, 0)
 frame.BackgroundColor3 = C.bg
 frame.BackgroundTransparency = 0.08
 frame.BorderSizePixel = 0
@@ -339,11 +515,19 @@ header.Active = true
 header.Parent = frame
 makeDraggable(header, frame)
 
+local pumpDot = Instance.new("Frame")
+pumpDot.Size = UDim2.new(0, 8, 0, 8)
+pumpDot.Position = UDim2.new(0, 12, 0.5, -4)
+pumpDot.BackgroundColor3 = C.dotGrey
+pumpDot.BorderSizePixel = 0
+pumpDot.Parent = header
+corner(pumpDot, 8)
+
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -60, 1, 0)
-title.Position = UDim2.new(0, 12, 0, 0)
+title.Size = UDim2.new(1, -80, 1, 0)
+title.Position = UDim2.new(0, 26, 0, 0)
 title.BackgroundTransparency = 1
-title.Text = "CR SABOTAGE"
+title.Text = "CR SABOTAGE v2"
 title.TextColor3 = C.text
 title.Font = Enum.Font.GothamBold
 title.TextSize = 12
@@ -356,15 +540,15 @@ local closeBtn = makeBtn(header, "✕", UDim2.new(0, 24, 0, 24), UDim2.new(1, -2
 closeBtn.BackgroundTransparency = 1
 
 -- Главный тумблер
-local mainBtn = makeBtn(frame, "Штурм CR [G]: ВЫКЛ", UDim2.new(1, -20, 0, 34), UDim2.new(0, 10, 0, 34), C.card, C.text)
+local mainBtn = makeBtn(frame, "Штурм CR + Охл [G]: ВЫКЛ", UDim2.new(1, -20, 0, 32), UDim2.new(0, 10, 0, 34), C.card, C.text)
 local mainStroke = stroke(mainBtn, C.stroke, 0.35)
 
 -- Статус-строка
 local statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, -20, 0, 18)
-statusLbl.Position = UDim2.new(0, 10, 0, 72)
+statusLbl.Size = UDim2.new(1, -20, 0, 16)
+statusLbl.Position = UDim2.new(0, 10, 0, 70)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Подойди к пульту • Сраб: 0"
+statusLbl.Text = "Готов • Сраб: 0"
 statusLbl.TextColor3 = C.muted
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 10
@@ -372,26 +556,78 @@ statusLbl.TextXAlignment = Enum.TextXAlignment.Left
 statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
 statusLbl.Parent = frame
 
--- Переключатель метода
-local modeBtn = makeBtn(frame, MODES[S.modeIdx].label, UDim2.new(1, -20, 0, 28), UDim2.new(0, 10, 0, 94), C.card, C.orange)
+-- Метод + Сброс клапанов
+local modeBtn  = makeBtn(frame, MODES[S.modeIdx].label, UDim2.new(0.56, -12, 0, 26), UDim2.new(0, 10, 0, 90), C.card, C.orange)
+local resetBtn = makeBtn(frame, "Клапаны (0/2)",        UDim2.new(0.44, -12, 0, 26), UDim2.new(0.56, 2, 0, 90), C.card, C.muted)
+modeBtn.TextSize = 10
+resetBtn.TextSize = 10
 stroke(modeBtn, C.stroke, 0.45)
-
--- 3 фильтра: Стержни / Вода / Клапаны
-local fRods   = makeBtn(frame, "Стержни", UDim2.new(0.31, 0, 0, 26), UDim2.new(0, 10, 0, 128), C.greenBg, C.green)
-local fWater  = makeBtn(frame, "Вода --",  UDim2.new(0.31, 0, 0, 26), UDim2.new(0.345, 0, 0, 128), C.greenBg, C.green)
-local fValves = makeBtn(frame, "Клапаны", UDim2.new(0.31, 0, 0, 26), UDim2.new(0.69, -10, 0, 128), C.greenBg, C.green)
-stroke(fRods, C.stroke, 0.5)
-stroke(fWater, C.stroke, 0.5)
-stroke(fValves, C.stroke, 0.5)
-
--- Нижний ряд: Сброс клапанов + Тест
-local resetBtn = makeBtn(frame, "Клапаны (0/2)", UDim2.new(0.5, -13, 0, 28), UDim2.new(0, 10, 0, 162), C.card, C.muted)
-local testBtn  = makeBtn(frame, "Удар сейчас",   UDim2.new(0.5, -13, 0, 28), UDim2.new(0.5, 3, 0, 162), C.card, C.text)
 stroke(resetBtn, C.stroke, 0.45)
-stroke(testBtn, C.stroke, 0.45)
 
+-- 4 фильтра: Стержни / Вода / Клапаны / Насосы
+local fRods   = makeBtn(frame, "Стерж", UDim2.new(0.25, -8, 0, 24), UDim2.new(0, 10, 0, 122), C.greenBg, C.green)
+local fWater  = makeBtn(frame, "Вода",  UDim2.new(0.25, -8, 0, 24), UDim2.new(0.25, 5, 0, 122), C.greenBg, C.green)
+local fValves = makeBtn(frame, "Клап",  UDim2.new(0.25, -8, 0, 24), UDim2.new(0.50, 1, 0, 122), C.greenBg, C.green)
+local fPumps  = makeBtn(frame, "Насос", UDim2.new(0.25, -8, 0, 24), UDim2.new(0.75, -3, 0, 122), C.greenBg, C.green)
+for _, b in ipairs({fRods, fWater, fValves, fPumps}) do
+	b.TextSize = 10
+	stroke(b, C.stroke, 0.5)
+end
+
+-- Секция: Под пол и глубина
+local secFloor = Instance.new("TextLabel")
+secFloor.Size = UDim2.new(1, -20, 0, 14)
+secFloor.Position = UDim2.new(0, 10, 0, 152)
+secFloor.BackgroundTransparency = 1
+secFloor.Text = "Скрытность под полом:"
+secFloor.TextColor3 = C.muted
+secFloor.Font = Enum.Font.GothamBold
+secFloor.TextSize = 10
+secFloor.TextXAlignment = Enum.TextXAlignment.Left
+secFloor.Parent = frame
+
+local floorBtn   = makeBtn(frame, "Под пол [H]: ВЫКЛ", UDim2.new(0.62, -12, 0, 28), UDim2.new(0, 10, 0, 168), C.card, C.text)
+local depthBtn   = makeBtn(frame, "Глуб: -4.5м",       UDim2.new(0.38, -12, 0, 28), UDim2.new(0.62, 2, 0, 168), C.card, C.blue)
+local tpModeBtn  = makeBtn(frame, "ТП сразу под пол: ВКЛ", UDim2.new(1, -20, 0, 24), UDim2.new(0, 10, 0, 200), C.blueBg, C.blue)
+floorBtn.TextSize = 10
+depthBtn.TextSize = 10
+tpModeBtn.TextSize = 10
+stroke(floorBtn, C.stroke, 0.45)
+stroke(depthBtn, C.stroke, 0.45)
+stroke(tpModeBtn, C.stroke, 0.45)
+
+-- Секция: Телепорты к системам
+local secTp = Instance.new("TextLabel")
+secTp.Size = UDim2.new(1, -20, 0, 14)
+secTp.Position = UDim2.new(0, 10, 0, 230)
+secTp.BackgroundTransparency = 1
+secTp.Text = "Телепорты (сразу под пульт):"
+secTp.TextColor3 = C.muted
+secTp.Font = Enum.Font.GothamBold
+secTp.TextSize = 10
+secTp.TextXAlignment = Enum.TextXAlignment.Left
+secTp.Parent = frame
+
+local tpPumpsBtn  = makeBtn(frame, "Охлаждение", UDim2.new(0.5, -12, 0, 26), UDim2.new(0, 10, 0, 246), C.card, C.green)
+local tpRodsBtn   = makeBtn(frame, "Стержни",    UDim2.new(0.5, -12, 0, 26), UDim2.new(0.5, 2, 0, 246), C.card, C.orange)
+local tpWaterBtn  = makeBtn(frame, "Вода (CR)",  UDim2.new(0.5, -12, 0, 26), UDim2.new(0, 10, 0, 276), C.card, C.blue)
+local tpValvesBtn = makeBtn(frame, "Клапаны",    UDim2.new(0.5, -12, 0, 26), UDim2.new(0.5, 2, 0, 276), C.card, C.text)
+for _, b in ipairs({tpPumpsBtn, tpRodsBtn, tpWaterBtn, tpValvesBtn}) do
+	b.TextSize = 10
+	stroke(b, C.stroke, 0.45)
+end
+
+-- Кнопка аварийного подъёма / Стоп
+local liftBtn = makeBtn(frame, "Вылезти на пол / Стоп ТП", UDim2.new(1, -20, 0, 22), UDim2.new(0, 10, 0, 304), C.redBg, C.red)
+liftBtn.Size = UDim2.new(1, -20, 0, 18)
+liftBtn.TextSize = 10
+stroke(liftBtn, C.red, 0.55)
+
+--------------------------------------------------------------------
+-- УПРАВЛЕНИЕ ТЕЛЕПОРТОМ И ПОДЗЕМНЫМ РЕЖИМОМ
+--------------------------------------------------------------------
 local function syncUI(liveText)
-	mainBtn.Text = S.active and (liveText and ("CR: " .. liveText) or "Штурм CR [G]: ВКЛ") or "Штурм CR [G]: ВЫКЛ"
+	mainBtn.Text = S.active and (liveText and ("CR: " .. liveText) or "Штурм CR + Охл [G]: ВКЛ") or "Штурм CR + Охл [G]: ВЫКЛ"
 	mainBtn.BackgroundColor3 = S.active and C.greenBg or C.card
 	mainBtn.TextColor3 = S.active and (liveText and C.orange or C.green) or C.text
 	mainStroke.Color = S.active and (liveText and C.orange or C.green) or C.stroke
@@ -400,50 +636,252 @@ local function syncUI(liveText)
 	pill.TextColor3 = S.active and (liveText and C.orange or C.green) or C.muted
 	pillStroke.Color = S.active and C.green or C.stroke
 
+	floorBtn.Text = S.underFloor and "Под пол [H]: ВКЛ" or "Под пол [H]: ВЫКЛ"
+	floorBtn.BackgroundColor3 = S.underFloor and C.greenBg or C.card
+	floorBtn.TextColor3 = S.underFloor and C.green or C.text
+
+	depthBtn.Text = string.format("Глуб: -%.1fм", DEPTH_MODES[S.depthIdx])
+	tpModeBtn.Text = S.tpUnderFloor and "ТП сразу под пол: ВКЛ" or "ТП сразу под пол: ВЫКЛ"
+	tpModeBtn.BackgroundColor3 = S.tpUnderFloor and C.blueBg or C.card
+	tpModeBtn.TextColor3 = S.tpUnderFloor and C.blue or C.muted
+
 	fRods.BackgroundColor3   = S.useRods   and C.greenBg or C.card
 	fRods.TextColor3         = S.useRods   and C.green   or C.muted
 	fWater.BackgroundColor3  = S.useWater  and C.greenBg or C.card
 	fWater.TextColor3        = S.useWater  and C.green   or C.muted
 	fValves.BackgroundColor3 = S.useValves and C.greenBg or C.card
 	fValves.TextColor3       = S.useValves and C.green   or C.muted
+	fPumps.BackgroundColor3  = S.usePumps  and C.greenBg or C.card
+	fPumps.TextColor3        = S.usePumps  and C.green   or C.muted
 
-	resetBtn.Text = string.format("Сброс клап. (%d/2)", math.min(2, S.valvesCount))
+	resetBtn.Text = string.format("Клапаны (%d/2)", math.min(2, S.valvesCount))
+end
+
+local function stopMovement(liftBack)
+	local wasUnder = S.underFloor
+	S.underFloor = false
+	S.taskId = S.taskId + 1
+	setNoClip(false)
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if hum then hum.PlatformStand = false end
+
+	if wasUnder and liftBack and hrp then
+		local lift = DEPTH_MODES[S.depthIdx] + 1.2
+		moveChar(hrp.Position + Vector3.new(0, lift, 0), nil)
+	end
+	syncUI(nil)
+end
+
+local function holdUnderPosition(hiddenPos, label)
+	stopMovement(false)
+	local myId = S.taskId
+	S.underFloor = true
+	setNoClip(true)
+	syncUI(nil)
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local yaw = 0
+	if hrp then
+		local _, y, _ = hrp.CFrame:ToEulerAnglesYXZ()
+		yaw = y
+	end
+
+	statusLbl.Text = "Под полом: " .. label
+
+	task.spawn(function()
+		while S.alive and S.taskId == myId and S.underFloor do
+			local c = player.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			if not c or not h or not r or h.Health <= 0 then
+				break
+			end
+			h.PlatformStand = true
+			moveChar(hiddenPos, yaw)
+			RunService.Heartbeat:Wait()
+		end
+
+		if S.taskId == myId then
+			S.underFloor = false
+			setNoClip(false)
+			local c = player.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if h then h.PlatformStand = false end
+			syncUI(nil)
+		end
+	end)
+end
+
+local function toggleUnderFloorHere()
+	if S.underFloor then
+		stopMovement(true)
+		statusLbl.Text = "Возврат на пол"
+		return
+	end
+	local myPos = getMyPos()
+	if not myPos then return end
+	local depth = DEPTH_MODES[S.depthIdx]
+	holdUnderPosition(myPos - Vector3.new(0, depth, 0), string.format("-%.1fм", depth))
+end
+
+local function teleportToTarget(label, fallbackPos, findPosFn)
+	stopMovement(false)
+	local myId = S.taskId
+	local goUnder = S.tpUnderFloor
+
+	task.spawn(function()
+		statusLbl.Text = "Загрузка: " .. label .. "..."
+		pcall(function()
+			player:RequestStreamAroundAsync(fallbackPos, 3)
+		end)
+		if not S.alive or S.taskId ~= myId then return end
+
+		local exactPos, isPrompt = findPosFn()
+		local basePos = exactPos or fallbackPos
+		local depth = DEPTH_MODES[S.depthIdx]
+
+		if goUnder then
+			-- Промпт на пульте выше пола (~1м над HRP), поэтому берём depth + 1.0,
+			-- чтобы гарантированно спрятаться под полом и остаться внутри лимита 8.2м
+			local yOff = isPrompt and (depth + 1.0) or depth
+			local hiddenPos = Vector3.new(basePos.X, basePos.Y - yOff, basePos.Z)
+			holdUnderPosition(hiddenPos, label)
+		else
+			local dest = isPrompt and (basePos + Vector3.new(0, 1.5, 0)) or basePos
+			local started = tick()
+			while S.alive and S.taskId == myId and (tick() - started) < 3.5 do
+				moveChar(dest, nil)
+				local left = math.max(0, 3.5 - (tick() - started))
+				statusLbl.Text = string.format("ТП %s (%.1fс)", label, left)
+				task.wait(0.08)
+			end
+			if S.alive and S.taskId == myId then
+				statusLbl.Text = "На месте: " .. label
+			end
+		end
+	end)
+end
+
+-- Функции поиска точных координат консолей
+local function findPumpsPos()
+	local prompts = getPumpPrompts()
+	if #prompts == 0 then return nil, false end
+	local sum, n = Vector3.zero, 0
+	for _, pp in ipairs(prompts) do
+		local p = getWorldPos(pp)
+		if p then sum = sum + p; n = n + 1 end
+	end
+	if n > 0 then return sum / n, true end
+	return nil, false
+end
+
+local function findRodsPos()
+	local pp = getPath(Workspace, "FacilitySystems", "Controls", "Reactor", "ControlRods", "Activate", "DownPrompt")
+	local p = pp and getWorldPos(pp)
+	return p, (p ~= nil)
+end
+
+local function findWaterPos()
+	local fw = getPath(Workspace, "FacilitySystems", "Controls", "Feedwater")
+	if not fw then return nil, false end
+	local p1 = getPath(fw, "FeedPump1Valve", "Prompt", "Decrement")
+	local p2 = getPath(fw, "FeedPump2Valve", "Prompt", "Decrement")
+	local pos1, pos2 = p1 and getWorldPos(p1), p2 and getWorldPos(p2)
+	if pos1 and pos2 then return (pos1 + pos2) * 0.5, true end
+	local single = pos1 or pos2
+	return single, (single ~= nil)
+end
+
+local function findValvesPos()
+	local pp = getPath(Workspace, "FacilitySystems", "Controls", "Coolant", "CoolantValves", "Main", "ProximityPrompt")
+	local p = pp and getWorldPos(pp)
+	return p, (p ~= nil)
+end
+
+--------------------------------------------------------------------
+-- ОСНОВНОЙ ШАГ САБОТАЖА (CR + НАСОСЫ ОХЛАЖДЕНИЯ)
+--------------------------------------------------------------------
+local function updatePumpIndicator(triggerPumps)
+	local prompts = getPumpPrompts()
+	local onCount, offCount, hitCount = 0, 0, 0
+	local now = tick()
+
+	for _, pp in ipairs(prompts) do
+		local st = getPumpState(pp)
+		if st == "ON" then
+			onCount = onCount + 1
+			local d = distTo(pp)
+			if triggerPumps and d and d <= 12.5 and not S.inFlight[pp] then
+				local last = S.pumpCooldown[pp] or 0
+				if (now - last) > 1.3 then
+					S.pumpCooldown[pp] = now
+					hitCount = hitCount + 1
+					firePrompt(pp, function()
+						S.pumpCooldown[pp] = tick()
+					end)
+				end
+			end
+		elseif st == "OFF" then
+			offCount = offCount + 1
+		end
+	end
+
+	if onCount > 0 then
+		pumpDot.BackgroundColor3 = C.green
+	elseif offCount > 0 then
+		pumpDot.BackgroundColor3 = C.red
+	else
+		pumpDot.BackgroundColor3 = C.dotGrey
+	end
+
+	return hitCount, onCount
 end
 
 local function runStep()
 	local ctrl = getPath(Workspace, "FacilitySystems", "Controls")
 	if not ctrl then
-		statusLbl.Text = "CR не прогружен • Сраб: " .. tostring(S.triggers)
+		statusLbl.Text = "Системы не прогружены • Сраб: " .. tostring(S.triggers)
 		return nil
 	end
 
 	local doing = {}
 
-	-- 1. Стержни управления (Raise = DownPrompt)
+	-- 1. Насосы охлаждения (только если горят зелёным)
+	local pHits = 0
+	if S.usePumps then
+		pHits = updatePumpIndicator(true)
+		if pHits > 0 then table.insert(doing, "Насосы") end
+	else
+		updatePumpIndicator(false)
+	end
+
+	-- 2. Стержни управления (Raise = DownPrompt, MaxDist = 8.2)
 	local rods = getPath(ctrl, "Reactor", "ControlRods", "Activate", "DownPrompt")
 	local rDist = rods and distTo(rods)
 	if S.useRods and rods and rods.Enabled and rDist and rDist <= 10.5 then
-		table.insert(doing, "Стержни+")
+		table.insert(doing, "Стерж+")
 		firePrompt(rods)
 	end
 
-	-- 2. Подача воды (FeedPump1 & 2 Decrement)
+	-- 3. Подача воды (FeedPump1 & 2 Decrement)
 	if S.useWater then
 		local fw = ctrl:FindFirstChild("Feedwater")
 		if fw then
 			local w1 = burstWaterPump(fw:FindFirstChild("FeedPump1Valve"), "p1")
 			local w2 = burstWaterPump(fw:FindFirstChild("FeedPump2Valve"), "p2")
-			if w1 or w2 then
-				table.insert(doing, "Вода--")
-			end
+			if w1 or w2 then table.insert(doing, "Вода--") end
 		end
 	end
 
-	-- 3. Клапаны (по 1 разу за штурм)
+	-- 4. Клапаны (по 1 разу за штурм)
 	if S.useValves then
 		local valves = {
 			{ pp = getPath(ctrl, "Coolant", "CoolantValves", "Main", "ProximityPrompt"), tag = "Охл" },
-			{ pp = getPath(ctrl, "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt"), tag = "Клап.Вод" },
+			{ pp = getPath(ctrl, "Feedwater", "FeedwaterValves", "Main", "ProximityPrompt"), tag = "Кл.Вод" },
 		}
 		for _, v in ipairs(valves) do
 			local pp = v.pp
@@ -462,8 +900,9 @@ local function runStep()
 		end
 	end
 
-	local distTxt = rDist and string.format("Стержни: %.1fм", rDist) or "Стержни: —"
-	statusLbl.Text = string.format("%s • Сраб: %d", distTxt, S.triggers)
+	local distTxt = rDist and string.format("Стерж: %.1fм", rDist) or "Стерж: —"
+	local underTxt = S.underFloor and " [под полом]" or ""
+	statusLbl.Text = string.format("%s%s • Сраб: %d", distTxt, underTxt, S.triggers)
 	return (#doing > 0) and table.concat(doing, " ") or nil
 end
 
@@ -480,31 +919,50 @@ local function cleanup()
 	if not S.alive then return end
 	S.alive = false
 	S.active = false
-	for _, c in ipairs(conns) do
-		if c.Connected then c:Disconnect() end
-	end
+	stopMovement(false)
+	for _, c in ipairs(charConns) do if c.Connected then c:Disconnect() end end
+	for _, c in ipairs(conns) do if c.Connected then c:Disconnect() end end
+	table.clear(charConns)
 	table.clear(conns)
 	if gui and gui.Parent then gui:Destroy() end
 end
 env._CRSabotageCleanup = cleanup
 
--- Кнопки
+-- Привязка кнопок
 mainBtn.MouseButton1Click:Connect(toggleActive)
 modeBtn.MouseButton1Click:Connect(function()
 	S.modeIdx = (S.modeIdx % #MODES) + 1
 	modeBtn.Text = MODES[S.modeIdx].label
 end)
-fRods.MouseButton1Click:Connect(function() S.useRods = not S.useRods; syncUI(nil) end)
-fWater.MouseButton1Click:Connect(function() S.useWater = not S.useWater; syncUI(nil) end)
-fValves.MouseButton1Click:Connect(function() S.useValves = not S.useValves; syncUI(nil) end)
 resetBtn.MouseButton1Click:Connect(function()
 	table.clear(S.valvesDone)
 	S.valvesCount = 0
 	syncUI(nil)
 end)
-testBtn.MouseButton1Click:Connect(function()
-	local live = runStep()
-	syncUI(live)
+
+fRods.MouseButton1Click:Connect(function() S.useRods = not S.useRods; syncUI(nil) end)
+fWater.MouseButton1Click:Connect(function() S.useWater = not S.useWater; syncUI(nil) end)
+fValves.MouseButton1Click:Connect(function() S.useValves = not S.useValves; syncUI(nil) end)
+fPumps.MouseButton1Click:Connect(function() S.usePumps = not S.usePumps; syncUI(nil) end)
+
+floorBtn.MouseButton1Click:Connect(toggleUnderFloorHere)
+depthBtn.MouseButton1Click:Connect(function()
+	S.depthIdx = (S.depthIdx % #DEPTH_MODES) + 1
+	syncUI(nil)
+end)
+tpModeBtn.MouseButton1Click:Connect(function()
+	S.tpUnderFloor = not S.tpUnderFloor
+	syncUI(nil)
+end)
+
+tpPumpsBtn.MouseButton1Click:Connect(function() teleportToTarget("Охлаждение", FALLBACKS.PUMPS, findPumpsPos) end)
+tpRodsBtn.MouseButton1Click:Connect(function() teleportToTarget("Стержни", FALLBACKS.CR, findRodsPos) end)
+tpWaterBtn.MouseButton1Click:Connect(function() teleportToTarget("Вода", FALLBACKS.CR, findWaterPos) end)
+tpValvesBtn.MouseButton1Click:Connect(function() teleportToTarget("Клапаны", FALLBACKS.CR, findValvesPos) end)
+
+liftBtn.MouseButton1Click:Connect(function()
+	stopMovement(true)
+	statusLbl.Text = "Остановлено • Сраб: " .. tostring(S.triggers)
 end)
 
 minBtn.MouseButton1Click:Connect(function()
@@ -520,8 +978,11 @@ end)
 closeBtn.MouseButton1Click:Connect(cleanup)
 
 track(UserInputService.InputBegan, function(inp, gp)
-	if not gp and inp.KeyCode == TOGGLE_KEY then
+	if gp then return end
+	if inp.KeyCode == TOGGLE_KEY then
 		toggleActive()
+	elseif inp.KeyCode == FLOOR_KEY then
+		toggleUnderFloorHere()
 	end
 end)
 
@@ -534,14 +995,15 @@ task.spawn(function()
 				syncUI(live)
 			else
 				statusLbl.Text = "Ошибка (см. F9)"
-				warn("[CR Sabotage]:", live)
+				warn("[CR Sabotage v2]:", live)
 			end
 			task.wait(0.14)
 		else
-			task.wait(0.30)
+			pcall(updatePumpIndicator, false)
+			task.wait(0.45)
 		end
 	end
 end)
 
 syncUI(nil)
-print("[CR Sabotage] Загружен")
+print("[CR Sabotage v2] Загружен")
